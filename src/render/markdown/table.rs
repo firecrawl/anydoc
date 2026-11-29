@@ -48,7 +48,7 @@ pub(crate) fn render_table(table: &Table, rc: &Ctx) -> Option<String> {
     }
     // Keep trailing empty columns that the grid already declared (issue #224).
     // Trailing empty rows were popped above. Do not shrink width here.
-    if rendered.iter().all(|r| r.iter().all(|c| c.text.is_empty() && !c.covered_span)) {
+    if rendered.iter().flatten().all(|cell| cell.text.is_empty()) {
         return None;
     }
 

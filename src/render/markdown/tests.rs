@@ -350,6 +350,15 @@ fn entirely_empty_table_omitted() {
 }
 
 #[test]
+fn entirely_empty_table_with_merged_cells_omitted() {
+    let mut grid = GridBuilder::new();
+    grid.next_row();
+    grid.place(Cell::spanning(vec![heading(2, "")], 2, 1)).unwrap();
+    let md = doc(vec![Block::Table(grid.finish(TableKind::Data))]);
+    assert!(md.trim().is_empty(), "empty merged cell produced markdown: {md:?}");
+}
+
+#[test]
 fn trailing_empty_column_preserved() {
     let empty = Cell::default;
     let filled = |s: &str| Cell::from_inlines(vec![Inline::plain(s)]);
