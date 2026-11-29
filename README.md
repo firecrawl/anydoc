@@ -1,4 +1,4 @@
-# anydoc
+# anydoc-with-ocr
 
 [![Crates.io](https://img.shields.io/crates/v/anydoc.svg)](https://crates.io/crates/anydoc)
 [![npm](https://img.shields.io/npm/v/@firecrawl/anydoc.svg)](https://www.npmjs.com/package/@firecrawl/anydoc)
@@ -6,11 +6,20 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![skills.sh](https://skills.sh/b/firecrawl/anydoc)](https://skills.sh/firecrawl/anydoc)
 
-Fast Rust library that converts documents (Word, PowerPoint, Excel, OpenDocument, RTF, EPUB, CSV, and PDF) into clean GitHub-Flavored Markdown. Includes bindings for [Node.js](node/README.md), [Python](python/README.md), and the [browser](wasm/README.md) (WebAssembly).
+Fork of [firecrawl/anydoc](https://github.com/firecrawl/anydoc) — a fast Rust library that converts documents (Word, PowerPoint, Excel, OpenDocument, RTF, EPUB, CSV, and PDF) into clean GitHub-Flavored Markdown, **extended with local and browser-based PDF OCR** for scanned and image-only pages. Includes bindings for [Node.js](node/README.md), [Python](python/README.md), and the [browser](wasm/README.md) (WebAssembly).
 
-Built by [Firecrawl](https://firecrawl.dev) to turn any office document into LLM-ready Markdown in single-digit milliseconds, with one consistent output no matter which format goes in. It powers [Firecrawl Parse](https://firecrawl.dev/parse), so if you'd rather not run it yourself, the hosted API gives you the same conversion plus our OCR models for the scanned pages anydoc can't read on its own.
+**[Try it in your browser](https://yeye2e.github.io/anydoc-with-ocr/)**: the demo page runs the library as WebAssembly with client-side OCR fallback, so files are converted locally and never leave your machine.
 
-**[Try it in your browser](https://firecrawl.github.io/anydoc/)**: the demo page runs the library as WebAssembly, so files are converted locally and never leave your machine.
+## PDF OCR Support
+
+When `pdf-inspector` flags scanned or image-only PDF pages, this fork automatically runs OCR and merges the recognized text back in exact page order:
+
+- **Native Rust / CLI (`ocr` feature, enabled by default):** Renders flagged pages to PNGs using **[Poppler (`pdftoppm`)](https://poppler.freedesktop.org/)** and extracts text using **[Tesseract OCR](https://github.com/tesseract-ocr/tesseract)** (`src/formats/pdf_ocr.rs`). Configure the OCR language with `ANYDOC_OCR_LANG` (defaults to `eng`), or build with `--no-default-features` to disable native OCR.
+- **Browser / GitHub Pages (WebAssembly):** Catches `needsOcr` errors in [`wasm/www/index.html`](wasm/www/index.html) and runs **[PDF.js](https://mozilla.github.io/pdf.js/)** + **[Tesseract.js](https://tesseract.projectnaptha.com/)** directly in the browser.
+
+### Requirements for Native OCR
+- `pdftoppm` (Poppler) and `tesseract` available on `PATH` (e.g. `brew install poppler tesseract` on macOS).
+- Optional extra languages: `brew install tesseract-lang`, then run with `ANYDOC_OCR_LANG=spa` (or any Tesseract language code).
 
 ## Quick start
 
