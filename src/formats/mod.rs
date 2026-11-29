@@ -7,6 +7,8 @@ mod docx;
 mod epub;
 mod odf;
 pub mod pdf;
+#[cfg(all(feature = "ocr", not(target_arch = "wasm32")))]
+mod pdf_ocr;
 mod ppt;
 mod pptx;
 mod rtf;

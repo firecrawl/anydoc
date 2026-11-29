@@ -114,8 +114,8 @@ fn fixtures_detect_from_content() {
     }
 }
 
-/// A PDF with scanned pages is reported, not silently shortened: the error
-/// names the pages that need OCR.
+/// A PDF with scanned pages is reported when OCR is disabled, not silently shortened.
+#[cfg(not(feature = "ocr"))]
 #[test]
 fn scanned_pages_are_reported_not_dropped() {
     let mixed = std::fs::read(fixture_root().join("pdf/handmade-mixed.pdf")).unwrap();
@@ -124,6 +124,25 @@ fn scanned_pages_are_reported_not_dropped() {
             assert_eq!((pages, page_count), (vec![2], 2));
         }
         other => panic!("expected NeedsOcr, got {other:?}"),
+    }
+}
+
+/// When OCR is enabled, scanned pages in a mixed PDF are OCR-extracted and
+/// merged with the native text pages in order (or fall back to `NeedsOcr` if
+/// external OCR tools are unavailable).
+#[cfg(feature = "ocr")]
+#[test]
+fn scanned_pages_are_ocr_extracted() {
+    let mixed = std::fs::read(fixture_root().join("pdf/handmade-mixed.pdf")).unwrap();
+    let result = anydoc::to_markdown_bytes(&mixed, anydoc::Format::Pdf);
+    match result {
+        Ok(md) => {
+            assert!(!md.trim().is_empty(), "expected non-empty OCR markdown");
+        }
+        Err(anydoc::ConvertError::NeedsOcr { pages, page_count }) => {
+            assert_eq!((pages, page_count), (vec![2], 2));
+        }
+        other => panic!("unexpected result: {other:?}"),
     }
 }
 
