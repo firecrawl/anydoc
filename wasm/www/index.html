@@ -800,7 +800,48 @@
         $('result').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }
 
-      function convert(name, bytes) {
+      let ocrLibsPromise = null;
+      async function loadOcrLibs() {
+        if (!ocrLibsPromise) {
+          ocrLibsPromise = Promise.all([
+            import('https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs'),
+            import('https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.esm.min.js'),
+          ]).then(([pdfjs, tesseractMod]) => {
+            pdfjs.GlobalWorkerOptions.workerSrc =
+              'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
+            return { pdfjs, Tesseract: tesseractMod.default ?? tesseractMod };
+          });
+        }
+        return ocrLibsPromise;
+      }
+
+      async function ocrPdfInBrowser(name, bytes, format) {
+        showResult(name, format, 'Running browser OCR…', 'Loading PDF.js and Tesseract.js…', false);
+        const { pdfjs, Tesseract } = await loadOcrLibs();
+        const pdf = await pdfjs.getDocument({ data: bytes.slice() }).promise;
+        const pageTexts = [];
+        for (let i = 1; i <= pdf.numPages; i++) {
+          showResult(
+            name,
+            format,
+            `OCR page ${i} of ${pdf.numPages}…`,
+            pageTexts.join('\n\n') || `Rendering and recognizing page ${i}…`,
+            false,
+          );
+          const page = await pdf.getPage(i);
+          const viewport = page.getViewport({ scale: 2.0 });
+          const canvas = document.createElement('canvas');
+          canvas.width = viewport.width;
+          canvas.height = viewport.height;
+          await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+          const { data } = await Tesseract.recognize(canvas, 'eng');
+          const text = data.text.trim();
+          if (text) pageTexts.push(text);
+        }
+        return pageTexts.join('\n\n') + (pageTexts.length ? '\n' : '');
+      }
+
+      async function convert(name, bytes) {
         const format = formatFromBytes(bytes) ?? formatFromPath(name);
         baseName = name.replace(/\.[^.]*$/, '') || 'document';
         try {
@@ -816,11 +857,37 @@
             false,
           );
         } catch (error) {
+          const msg = error?.message ?? String(error);
+          if (error?.code === 'needsOcr' || msg.includes('needs OCR') || msg.includes('need OCR')) {
+            try {
+              const started = performance.now();
+              markdown = await ocrPdfInBrowser(name, bytes, format);
+              const ms = Math.max(1, Math.round(performance.now() - started));
+              const chars = markdown.length.toLocaleString('en-US');
+              showResult(
+                name,
+                format,
+                `${chars} chars · ${ms} ms (browser OCR)`,
+                markdown || '(no text recognized)',
+                false,
+              );
+              return;
+            } catch (ocrError) {
+              showResult(
+                name,
+                format,
+                '',
+                `Browser OCR failed: ${ocrError?.message ?? ocrError}`,
+                true,
+              );
+              return;
+            }
+          }
           showResult(
             name,
             format,
             '',
-            `Could not convert this file: ${error.message ?? error}`,
+            `Could not convert this file: ${msg}`,
             true,
           );
         }
