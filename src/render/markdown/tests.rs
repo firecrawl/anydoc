@@ -329,7 +329,7 @@ fn data_table_1x1_not_unwrapped() {
 }
 
 #[test]
-fn trailing_empty_rows_and_columns_trimmed() {
+fn trailing_empty_rows_trimmed_empty_columns_kept() {
     let empty = Cell::default;
     let filled = |s: &str| Cell::from_inlines(vec![Inline::plain(s)]);
     let md = doc(vec![table_from(
@@ -340,7 +340,33 @@ fn trailing_empty_rows_and_columns_trimmed() {
         ],
         1,
     )]);
-    assert_eq!(md, "| a | b |\n| --- | --- |\n| c |  |\n");
+    assert_eq!(md, "| a | b |  |\n| --- | --- | --- |\n| c |  |  |\n");
+}
+
+#[test]
+fn entirely_empty_table_omitted() {
+    let md = doc(vec![table_from(vec![vec![Cell::default(), Cell::default()]], 1)]);
+    assert!(md.trim().is_empty(), "empty table produced markdown: {md:?}");
+}
+
+#[test]
+fn entirely_empty_table_with_merged_cells_omitted() {
+    let mut grid = GridBuilder::new();
+    grid.next_row();
+    grid.place(Cell::spanning(vec![heading(2, "")], 2, 1)).unwrap();
+    let md = doc(vec![Block::Table(grid.finish(TableKind::Data))]);
+    assert!(md.trim().is_empty(), "empty merged cell produced markdown: {md:?}");
+}
+
+#[test]
+fn trailing_empty_column_preserved() {
+    let empty = Cell::default;
+    let filled = |s: &str| Cell::from_inlines(vec![Inline::plain(s)]);
+    let md = doc(vec![table_from(
+        vec![vec![filled("Name"), empty()], vec![filled("Date"), empty()]],
+        1,
+    )]);
+    assert_eq!(md, "| Name |  |\n| --- | --- |\n| Date |  |\n");
 }
 
 #[test]
