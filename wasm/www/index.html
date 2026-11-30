@@ -787,14 +787,15 @@
 
       let markdown = '';
       let baseName = 'document';
+      let activeConversionId = 0;
 
-      function showResult(name, format, stats, text, isError) {
+      function showResult(name, format, stats, text, isError, hideActions = isError) {
         $('result').hidden = false;
         $('result-name').textContent = name;
         $('result-arrow').hidden = isError;
         $('result-stats').textContent = isError ? '' : `${format} · ${stats}`;
-        $('copy').hidden = isError;
-        $('download').hidden = isError;
+        $('copy').hidden = isError || hideActions;
+        $('download').hidden = isError || hideActions;
         output.textContent = text;
         output.classList.toggle('error', isError);
         $('result').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -806,47 +807,121 @@
           ocrLibsPromise = Promise.all([
             import('https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs'),
             import('https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.esm.min.js'),
-          ]).then(([pdfjs, tesseractMod]) => {
-            pdfjs.GlobalWorkerOptions.workerSrc =
-              'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
-            return { pdfjs, Tesseract: tesseractMod.default ?? tesseractMod };
-          });
+          ])
+            .then(([pdfjs, tesseractMod]) => {
+              pdfjs.GlobalWorkerOptions.workerSrc =
+                'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
+              return { pdfjs, Tesseract: tesseractMod.default ?? tesseractMod };
+            })
+            .catch((err) => {
+              ocrLibsPromise = null;
+              throw err;
+            });
         }
         return ocrLibsPromise;
       }
 
-      async function ocrPdfInBrowser(name, bytes, format) {
-        showResult(name, format, 'Running browser OCR…', 'Loading PDF.js and Tesseract.js…', false);
-        const { pdfjs, Tesseract } = await loadOcrLibs();
-        const pdf = await pdfjs.getDocument({ data: bytes.slice() }).promise;
-        const pageTexts = [];
-        for (let i = 1; i <= pdf.numPages; i++) {
-          showResult(
-            name,
-            format,
-            `OCR page ${i} of ${pdf.numPages}…`,
-            pageTexts.join('\n\n') || `Rendering and recognizing page ${i}…`,
-            false,
-          );
-          const page = await pdf.getPage(i);
-          const viewport = page.getViewport({ scale: 2.0 });
-          const canvas = document.createElement('canvas');
-          canvas.width = viewport.width;
-          canvas.height = viewport.height;
-          await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
-          const { data } = await Tesseract.recognize(canvas, 'eng');
-          const text = data.text.trim();
-          if (text) pageTexts.push(text);
+      function parseFlaggedPages(error, numPages) {
+        if (Array.isArray(error?.pages) && error.pages.length > 0) {
+          return new Set(error.pages);
         }
-        return pageTexts.join('\n\n') + (pageTexts.length ? '\n' : '');
+        const msg = error?.message ?? String(error);
+        const single = msg.match(/^page (\d+) of \d+ needs OCR$/);
+        if (single) return new Set([Number(single[1])]);
+        const multi = msg.match(/^pages ([0-9,\s-]+) of \d+ need OCR$/);
+        if (multi) {
+          const set = new Set();
+          for (const part of multi[1].split(',')) {
+            const trimmed = part.trim();
+            const range = trimmed.match(/^(\d+)-(\d+)$/);
+            if (range) {
+              for (let p = Number(range[1]); p <= Number(range[2]); p++) set.add(p);
+            } else if (/^\d+$/.test(trimmed)) {
+              set.add(Number(trimmed));
+            }
+          }
+          if (set.size > 0) return set;
+        }
+        // "all N pages need OCR" or unknown format: OCR all pages
+        return new Set(Array.from({ length: numPages }, (_, idx) => idx + 1));
+      }
+
+      async function extractPdfJsPageText(page) {
+        const content = await page.getTextContent();
+        return content.items
+          .map((item) => item.str + (item.hasEOL ? '\n' : ' '))
+          .join('')
+          .replace(/[ \t]+\n/g, '\n')
+          .trim();
+      }
+
+      async function ocrPdfInBrowser(name, bytes, format, error, conversionId) {
+        showResult(
+          name,
+          format,
+          'Running browser OCR…',
+          'Loading PDF.js and Tesseract.js…',
+          false,
+          true,
+        );
+        const { pdfjs, Tesseract } = await loadOcrLibs();
+        if (conversionId !== activeConversionId) return null;
+
+        const pdf = await pdfjs.getDocument({ data: bytes.slice() }).promise;
+        if (conversionId !== activeConversionId) return null;
+
+        const flagged = parseFlaggedPages(error, pdf.numPages);
+        const worker = await Tesseract.createWorker('eng');
+        try {
+          const pageTexts = [];
+          for (let i = 1; i <= pdf.numPages; i++) {
+            if (conversionId !== activeConversionId) return null;
+            const page = await pdf.getPage(i);
+            if (!flagged.has(i)) {
+              const nativeText = await extractPdfJsPageText(page);
+              if (nativeText) pageTexts.push(nativeText);
+              continue;
+            }
+            showResult(
+              name,
+              format,
+              `OCR page ${i} of ${pdf.numPages}…`,
+              pageTexts.join('\n\n') || `Rendering and recognizing page ${i}…`,
+              false,
+              true,
+            );
+            const viewport = page.getViewport({ scale: 2.0 });
+            const canvas = document.createElement('canvas');
+            canvas.width = viewport.width;
+            canvas.height = viewport.height;
+            await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+            const { data } = await worker.recognize(canvas);
+            if (conversionId !== activeConversionId) return null;
+            const text = data.text.trim();
+            if (!text) {
+              throw new Error(`OCR produced no text for scanned page ${i} of ${pdf.numPages}`);
+            }
+            pageTexts.push(text);
+          }
+          if (pageTexts.length === 0) {
+            throw new Error('OCR produced no recognizable text');
+          }
+          return pageTexts.join('\n\n') + '\n';
+        } finally {
+          await worker.terminate();
+        }
       }
 
       async function convert(name, bytes) {
+        const conversionId = ++activeConversionId;
         const format = formatFromBytes(bytes) ?? formatFromPath(name);
         baseName = name.replace(/\.[^.]*$/, '') || 'document';
+        markdown = '';
         try {
           const started = performance.now();
-          markdown = toMarkdownBytes(bytes, format);
+          const result = toMarkdownBytes(bytes, format);
+          if (conversionId !== activeConversionId) return;
+          markdown = result;
           const ms = Math.max(1, Math.round(performance.now() - started));
           const chars = markdown.length.toLocaleString('en-US');
           showResult(
@@ -857,22 +932,27 @@
             false,
           );
         } catch (error) {
+          if (conversionId !== activeConversionId) return;
           const msg = error?.message ?? String(error);
           if (error?.code === 'needsOcr' || msg.includes('needs OCR') || msg.includes('need OCR')) {
             try {
               const started = performance.now();
-              markdown = await ocrPdfInBrowser(name, bytes, format);
+              const ocrResult = await ocrPdfInBrowser(name, bytes, format, error, conversionId);
+              if (conversionId !== activeConversionId || ocrResult === null) return;
+              markdown = ocrResult;
               const ms = Math.max(1, Math.round(performance.now() - started));
               const chars = markdown.length.toLocaleString('en-US');
               showResult(
                 name,
                 format,
                 `${chars} chars · ${ms} ms (browser OCR)`,
-                markdown || '(no text recognized)',
+                markdown,
                 false,
               );
               return;
             } catch (ocrError) {
+              if (conversionId !== activeConversionId) return;
+              markdown = '';
               showResult(
                 name,
                 format,

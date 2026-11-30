@@ -60,6 +60,8 @@ fn try_ocr_merge(bytes: &[u8], ocr_pages: &[u32]) -> Result<Option<String>, Conv
         };
         if !content.is_empty() {
             parts.push(content.to_string());
+        } else if ocr_map.contains_key(&page_num) {
+            return Ok(None);
         }
     }
     if parts.is_empty() {
