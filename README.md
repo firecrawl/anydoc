@@ -145,7 +145,7 @@ let document = anydoc::to_document(&bytes, None)?;
 
 By default, the Rust crate (`ocr` feature) runs local OCR on scanned or image-only PDF pages using `pdftoppm` and `tesseract`, merging the extracted text back in page order. If the `ocr` feature is disabled (`--no-default-features`), `pdftoppm`/`tesseract` are missing from `PATH`, or OCR yields no text for a flagged page, conversion returns `ConvertError::NeedsOcr` listing those pages.
 
-For Node.js, Python, and the CLI, you can also opt into [Firecrawl Parse](https://firecrawl.dev/parse) for hosted OCR (`FIRECRAWL_API_KEY` optional for higher limits):
+For Node.js, Python, and the CLI, local OCR also runs by default; `ocr: 'hosted'` opts into [Firecrawl Parse](https://firecrawl.dev/parse) only when native OCR still returns `NeedsOcr` (`FIRECRAWL_API_KEY` optional for higher limits):
 
 |        | Opt in                                         | Key, else `FIRECRAWL_API_KEY` |
 | ------ | ---------------------------------------------- | ----------------------------- |
