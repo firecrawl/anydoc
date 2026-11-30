@@ -21,6 +21,9 @@ pub fn to_markdown(bytes: &[u8]) -> Result<String, ConvertError> {
             .map_err(map_error)?
             .pages_needing_ocr;
         if !pages.is_empty() {
+            if let Some(markdown) = try_ocr_merge(bytes, &pages)? {
+                return Ok(markdown);
+            }
             return Err(ConvertError::NeedsOcr { pages, page_count: result.page_count });
         }
     }
@@ -39,6 +42,39 @@ pub fn to_markdown(bytes: &[u8]) -> Result<String, ConvertError> {
             result.pdf_type, result.page_count
         ))),
     }
+}
+
+#[cfg(all(feature = "ocr", not(target_arch = "wasm32")))]
+fn try_ocr_merge(bytes: &[u8], ocr_pages: &[u32]) -> Result<Option<String>, ConvertError> {
+    let Some(ocr_map) = super::pdf_ocr::ocr_pages(bytes, ocr_pages)? else {
+        return Ok(None);
+    };
+    let extracted = pdf_inspector::extract_pages_markdown_mem(bytes, None).map_err(map_error)?;
+    let mut parts = Vec::with_capacity(extracted.pages.len());
+    for page in extracted.pages {
+        let page_num = page.page + 1;
+        let content = if let Some(ocr_text) = ocr_map.get(&page_num) {
+            ocr_text.trim()
+        } else {
+            page.markdown.trim()
+        };
+        if !content.is_empty() {
+            parts.push(content.to_string());
+        } else if ocr_map.contains_key(&page_num) {
+            return Ok(None);
+        }
+    }
+    if parts.is_empty() {
+        return Ok(None);
+    }
+    let mut merged = parts.join("\n\n");
+    merged.push('\n');
+    Ok(Some(merged))
+}
+
+#[cfg(not(all(feature = "ocr", not(target_arch = "wasm32"))))]
+fn try_ocr_merge(_bytes: &[u8], _ocr_pages: &[u32]) -> Result<Option<String>, ConvertError> {
+    Ok(None)
 }
 
 fn map_error(e: PdfError) -> ConvertError {

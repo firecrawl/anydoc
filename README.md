@@ -1,4 +1,4 @@
-# anydoc
+# anydoc-with-ocr
 
 [![Crates.io](https://img.shields.io/crates/v/anydoc.svg)](https://crates.io/crates/anydoc)
 [![npm](https://img.shields.io/npm/v/@firecrawl/anydoc.svg)](https://www.npmjs.com/package/@firecrawl/anydoc)
@@ -6,11 +6,20 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![skills.sh](https://skills.sh/b/firecrawl/anydoc)](https://skills.sh/firecrawl/anydoc)
 
-Fast Rust library that converts documents (Word, PowerPoint, Excel, OpenDocument, RTF, EPUB, CSV, and PDF) into clean GitHub-Flavored Markdown. Includes bindings for [Node.js](node/README.md), [Python](python/README.md), and the [browser](wasm/README.md) (WebAssembly).
+Fork of [firecrawl/anydoc](https://github.com/firecrawl/anydoc) — a fast Rust library that converts documents (Word, PowerPoint, Excel, OpenDocument, RTF, EPUB, CSV, and PDF) into clean GitHub-Flavored Markdown, **extended with local and browser-based PDF OCR** for scanned and image-only pages. Includes bindings for [Node.js](node/README.md), [Python](python/README.md), and the [browser](wasm/README.md) (WebAssembly).
 
-Built by [Firecrawl](https://firecrawl.dev) to turn any office document into LLM-ready Markdown in single-digit milliseconds, with one consistent output no matter which format goes in. It powers [Firecrawl Parse](https://firecrawl.dev/parse), so if you'd rather not run it yourself, the hosted API gives you the same conversion plus our OCR models for the scanned pages anydoc can't read on its own.
+**[Try it in your browser](https://yeye2e.github.io/anydoc-with-ocr/)**: the demo page runs the library as WebAssembly with client-side OCR fallback, so files are converted locally and never leave your machine.
 
-**[Try it in your browser](https://firecrawl.github.io/anydoc/)**: the demo page runs the library as WebAssembly, so files are converted locally and never leave your machine.
+## PDF OCR Support
+
+When `pdf-inspector` flags scanned or image-only PDF pages, this fork automatically runs OCR and merges the recognized text back in exact page order:
+
+- **Native Rust / CLI (`ocr` feature, enabled by default):** Renders flagged pages to PNGs using **[Poppler (`pdftoppm`)](https://poppler.freedesktop.org/)** and extracts text using **[Tesseract OCR](https://github.com/tesseract-ocr/tesseract)** (`src/formats/pdf_ocr.rs`). Configure the OCR language with `ANYDOC_OCR_LANG` (defaults to `eng`), or build with `--no-default-features` to disable native OCR.
+- **Browser / GitHub Pages (WebAssembly):** Catches `needsOcr` errors in [`wasm/www/index.html`](wasm/www/index.html) and runs **[PDF.js](https://mozilla.github.io/pdf.js/)** + **[Tesseract.js](https://tesseract.projectnaptha.com/)** directly in the browser.
+
+### Requirements for Native OCR
+- `pdftoppm` (Poppler) and `tesseract` available on `PATH` (e.g. `brew install poppler tesseract` on macOS).
+- Optional extra languages: `brew install tesseract-lang`, then run with `ANYDOC_OCR_LANG=spa` (or any Tesseract language code).
 
 ## Quick start
 
@@ -134,7 +143,9 @@ let document = anydoc::to_document(&bytes, None)?;
 
 ## OCR
 
-anydoc reads text-based PDFs locally but does no OCR, so a PDF with scanned or image-only pages fails with `NeedsOcr`. Opt in and those documents go to [Firecrawl Parse](https://firecrawl.dev/parse), which OCRs them and returns the same Markdown. No signup needed; set `FIRECRAWL_API_KEY` for higher limits.
+By default, the Rust crate (`ocr` feature) runs local OCR on scanned or image-only PDF pages using `pdftoppm` and `tesseract`, merging the extracted text back in page order. If the `ocr` feature is disabled (`--no-default-features`), `pdftoppm`/`tesseract` are missing from `PATH`, or OCR yields no text for a flagged page, conversion returns `ConvertError::NeedsOcr` listing those pages.
+
+For Node.js, Python, and the CLI, local OCR also runs by default; `ocr: 'hosted'` opts into [Firecrawl Parse](https://firecrawl.dev/parse) only when native OCR still returns `NeedsOcr` (`FIRECRAWL_API_KEY` optional for higher limits):
 
 |        | Opt in                                         | Key, else `FIRECRAWL_API_KEY` |
 | ------ | ---------------------------------------------- | ----------------------------- |
@@ -142,7 +153,7 @@ anydoc reads text-based PDFs locally but does no OCR, so a PDF with scanned or i
 | Node   | `toMarkdown('scan.pdf', { ocr: 'hosted' })`    | `apiKey`                      |
 | Python | `anydoc.to_markdown("scan.pdf", ocr="hosted")` | `api_key`                     |
 
-Only documents that need OCR leave the machine, and the whole document goes, since Parse has no page selection. If Parse cannot convert it, Node rejects with `code: 'hosted'` and Python raises `HostedError`. `--api-url`, `apiUrl` and `api_url`, else `FIRECRAWL_API_URL`, point at another Parse deployment. `--parse-mode`, `parseMode` and `parse_mode` pick the Parse PDF mode: `auto` (the default) extracts text and falls back to OCR, `fast` extracts text only, `ocr` OCRs every page. The Rust crate has no `ocr` option and never makes network calls.
+With hosted OCR, only documents that need OCR leave the machine, and the whole document is sent since Parse has no page selection. If Parse cannot convert it, Node rejects with `code: 'hosted'` and Python raises `HostedError`. `--api-url`, `apiUrl` and `api_url`, else `FIRECRAWL_API_URL`, point at another Parse deployment. `--parse-mode`, `parseMode` and `parse_mode` pick the Parse PDF mode: `auto` (the default) extracts text and falls back to OCR, `fast` extracts text only, `ocr` OCRs every page.
 
 ## Features
 
@@ -251,7 +262,7 @@ match anydoc::to_markdown(path) {
 
 Node and wasm publish the variant name on `error.code`; Python raises one `anydoc.ConvertError` subclass per variant, or `OSError` when the file cannot be read.
 
-anydoc converts locally and does not do OCR, so a PDF with scanned pages fails with `NeedsOcr`. Opt in with `ocr: 'hosted'` in Node, `ocr="hosted"` in Python or `--ocr hosted` on the CLI to send that document to [Firecrawl Parse](https://firecrawl.dev/parse). No signup needed. Set `FIRECRAWL_API_KEY` for higher limits.
+With the default `ocr` feature enabled, anydoc runs local OCR on scanned PDF pages via `pdftoppm` and `tesseract` (or falls back to `NeedsOcr` if those tools are unavailable or the `ocr` feature is disabled). You can also opt in with `ocr: 'hosted'` in Node, `ocr="hosted"` in Python, or `--ocr hosted` on the CLI to send documents to [Firecrawl Parse](https://firecrawl.dev/parse). No signup needed; set `FIRECRAWL_API_KEY` for higher limits.
 
 ## How it works
 

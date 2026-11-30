@@ -17,6 +17,10 @@ keywords = ["markdown", "docx", "pdf", "converter", "document"]
 categories = ["parser-implementations", "text-processing"]
 include = ["/src", "/examples/convert.rs", "/README.md", "/LICENSE"]
 
+[features]
+default = ["ocr"]
+ocr = []
+
 [dev-dependencies]
 insta = "1"
 sha2 = "0.11"

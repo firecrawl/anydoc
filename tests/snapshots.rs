@@ -114,8 +114,8 @@ fn fixtures_detect_from_content() {
     }
 }
 
-/// A PDF with scanned pages is reported, not silently shortened: the error
-/// names the pages that need OCR.
+/// A PDF with scanned pages that yield no recognizable text is reported, not
+/// silently shortened: the error names the pages that need OCR.
 #[test]
 fn scanned_pages_are_reported_not_dropped() {
     let mixed = std::fs::read(fixture_root().join("pdf/handmade-mixed.pdf")).unwrap();
@@ -124,6 +124,44 @@ fn scanned_pages_are_reported_not_dropped() {
             assert_eq!((pages, page_count), (vec![2], 2));
         }
         other => panic!("expected NeedsOcr, got {other:?}"),
+    }
+}
+
+/// When OCR is enabled and `pdftoppm` + `tesseract` are available, an
+/// image-only PDF with recognizable text is OCR-extracted cleanly.
+#[cfg(feature = "ocr")]
+#[test]
+fn scanned_pages_are_ocr_extracted() {
+    let sample = std::fs::read(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/ocr-sample.pdf"),
+    )
+    .unwrap();
+    let has_tools = std::process::Command::new("pdftoppm")
+        .arg("-v")
+        .output()
+        .is_ok()
+        && std::process::Command::new("tesseract")
+            .arg("--version")
+            .output()
+            .is_ok();
+
+    match anydoc::to_markdown_bytes(&sample, anydoc::Format::Pdf) {
+        Ok(md) => {
+            assert!(has_tools, "OCR succeeded unexpectedly without external tools");
+            assert!(
+                md.contains("Anydoc OCR Verification"),
+                "expected OCR text in output, got: {md}"
+            );
+            assert!(
+                md.contains("Tesseract extracted this from the image"),
+                "expected second OCR line in output, got: {md}"
+            );
+        }
+        Err(anydoc::ConvertError::NeedsOcr { pages, page_count }) => {
+            assert!(!has_tools, "expected OCR to succeed when pdftoppm and tesseract are installed");
+            assert_eq!((pages, page_count), (vec![1], 1));
+        }
+        other => panic!("unexpected result: {other:?}"),
     }
 }
 

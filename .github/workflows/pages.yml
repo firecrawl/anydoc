@@ -17,7 +17,7 @@ concurrency:
 jobs:
   build:
     name: Build site
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
