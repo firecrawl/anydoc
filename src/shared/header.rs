@@ -77,7 +77,8 @@ pub fn resolve_header_rows(table: &Table, declared: usize) -> usize {
     for (c, value) in head.iter().enumerate().take(width) {
         // Every column carries a label, with one exception: the unnamed index
         // column that pandas and R write as a leading empty field.
-        if value.trim().is_empty() {
+        let value = value.trim();
+        if value.is_empty() {
             if c == 0 {
                 continue;
             }
@@ -106,6 +107,7 @@ pub fn resolve_header_rows(table: &Table, declared: usize) -> usize {
         // A wrapped label abstains: it is accepted above, but the vote is
         // left to the single-line labels, since a wrapped value over a typed
         // column is also what a data row with a note in it looks like.
+        let label = label.trim();
         if label.contains('\n') {
             continue;
         }
@@ -118,7 +120,6 @@ pub fn resolve_header_rows(table: &Table, declared: usize) -> usize {
         if values.is_empty() {
             continue;
         }
-        let label = label.trim();
         match dominant_kind(&values) {
             // A column of numbers, dates or booleans under a label that is
             // none of those: the label does not belong to its own column.
@@ -150,8 +151,11 @@ pub fn resolve_header_rows(table: &Table, declared: usize) -> usize {
     // Text above text, with no value repeated: only the shape of the row is
     // left to go on. Short single-line entries read as labels, and the
     // alternative is the empty header row every such table renders today.
-    let labelled =
-        head.iter().take(width).all(|v| !v.contains('\n') && v.chars().count() <= MAX_LABEL);
+    let labelled = head
+        .iter()
+        .take(width)
+        .map(|v| v.trim())
+        .all(|v| !v.contains('\n') && v.chars().count() <= MAX_LABEL);
     usize::from(labelled)
 }
 
@@ -337,6 +341,19 @@ mod tests {
         // Text above text with a wrapped label: the row-shape fallback wants
         // single-line labels.
         assert_eq!(detect(&[&["col1", "col\ntwo"], &["a", "b"], &["c", "d"]]), 0);
+    }
+
+    #[test]
+    fn blank_paragraph_after_label_does_not_count_as_wrapping() {
+        assert_eq!(
+            detect(&[
+                &["Date\n", "Start\nEnd", "Room"],
+                &["2026-11-01", "9:00", "A"],
+                &["2026-11-02", "10:00", "B"],
+            ]),
+            1
+        );
+        assert_eq!(detect(&[&["Name\n", "Room"], &["Alice", "A"], &["Bob", "B"]]), 1);
     }
 
     #[test]
