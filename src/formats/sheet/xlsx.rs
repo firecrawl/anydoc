@@ -7,11 +7,12 @@ use super::controls::{Checkboxes, cell_inlines, read_vml_checkboxes};
 use super::numfmt::{DateParts, NumberFormat, Rendered, builtin_code};
 use super::{format_duration_days, format_float, format_time_of_day};
 use crate::error::ConvertError;
-use crate::model::{Block, Cell, Document, GridBuilder, Inline, Table, TableKind};
+use crate::model::{Block, Cell, Document, GridBuilder, Inline, LinkTarget, Table, TableKind};
 use crate::package::limits;
-use crate::package::relationships::{Relationships, read_rels, rel_type, rels_part_for};
+use crate::package::relationships::{Relationships, TargetMode, read_rels, rel_type, rels_part_for};
 use crate::package::xml::{Element, ns};
 use crate::package::{Package, path};
+use crate::shared::fields::classify_rel_target;
 use crate::shared::header::resolve_header_rows;
 use crate::shared::text::clean_text;
 use std::collections::{HashMap, HashSet};
@@ -19,6 +20,8 @@ use std::rc::Rc;
 
 pub(super) const SHARED_STRINGS_REL: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings";
+const HYPERLINK_REL: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
 
 /// The grid bounds the format defines; a reference outside them is not a
 /// real cell.
@@ -71,6 +74,37 @@ pub(super) fn parse(pkg: &mut Package, wb_part: &str) -> Result<Document, Conver
     }
 
     let multi_sheet = sheets.len() > 1;
+    // Internal hyperlinks are rendered only when their target anchor exists.
+    // Resolve cell locations across the visible workbook before building any
+    // sheet tables so links to later sheets work too.
+    let sheet_names: HashMap<String, &str> =
+        sheets.iter().map(|(name, _)| (name.to_lowercase(), name.as_str())).collect();
+    let mut anchors_by_sheet: HashMap<String, HashMap<(u32, u32), Vec<String>>> = HashMap::new();
+    for (source_name, part) in &sheets {
+        let worksheet = pkg.optional_xml_part(part)?;
+        let Some(worksheet) = worksheet.as_ref().and_then(|r| r.find(ns::SML, "worksheet")) else {
+            continue;
+        };
+        for link in worksheet
+            .first_descendant(ns::SML, "hyperlinks")
+            .into_iter()
+            .flat_map(|links| links.find_all(ns::SML, "hyperlink"))
+        {
+            let Some(location) = link.attr_unqualified("location") else {
+                continue;
+            };
+            let Some((sheet, at, id)) = location_anchor(&sheet_names, source_name, location) else {
+                continue;
+            };
+            let ids = anchors_by_sheet.entry(sheet).or_default().entry(at).or_default();
+            // Several links to one cell share a single anchor; repeating it
+            // would emit duplicate HTML ids.
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+
     let mut doc = Document::default();
     let mut failed = 0usize;
     // One budget for the workbook, so sheets cannot multiply the cap.
@@ -82,8 +116,18 @@ pub(super) fn parse(pkg: &mut Package, wb_part: &str) -> Result<Document, Conver
             failed += 1;
             continue;
         };
-        let mut content = read_sheet(worksheet, &shared, &styles, date1904);
+        let sheet_rels = read_rels(pkg, &rels_part_for(part))?;
+        let mut content = read_sheet(worksheet, &shared, &styles, date1904, &sheet_rels);
+        // Links to cells use the same workbook-wide id as their anchors.
+        for (_, target) in &mut content.hyperlinks {
+            if let LinkTarget::Anchor(location) = target
+                && let Some((_, _, id)) = location_anchor(&sheet_names, name, location.as_str())
+            {
+                *location = id;
+            }
+        }
         content.checkboxes = read_vml_checkboxes(pkg, part)?;
+        content.anchors = anchors_by_sheet.remove(&name.to_lowercase()).unwrap_or_default();
         let Some(table) = build_table(content, &mut slots)? else {
             continue;
         };
@@ -236,6 +280,11 @@ pub(super) fn resolve_format(id: u32, custom: &HashMap<u32, &str>) -> CellFormat
 pub(super) struct SheetContent {
     /// Rendered text by zero-based (row, col); empty results are absent.
     pub(super) cells: HashMap<(u32, u32), String>,
+    /// Hyperlinks by the inclusive cell region (`ref`) they cover, in
+    /// document order.
+    pub(super) hyperlinks: Vec<((u32, u32, u32, u32), LinkTarget)>,
+    /// Internal links from workbook sheets that target these cells.
+    pub(super) anchors: HashMap<(u32, u32), Vec<String>>,
     /// Form control checkboxes by the cell they are anchored in.
     pub(super) checkboxes: Checkboxes,
     pub(super) hidden_rows: HashSet<u32>,
@@ -250,6 +299,7 @@ fn read_sheet(
     shared: &[String],
     styles: &Styles,
     date1904: bool,
+    rels: &Relationships,
 ) -> SheetContent {
     let mut out = SheetContent::default();
     for cols in worksheet.find_all(ns::SML, "cols") {
@@ -312,6 +362,35 @@ fn read_sheet(
         let (r1, c1, r2, c2) = region;
         if r1 != r2 || c1 != c2 {
             out.merges.push(region);
+        }
+    }
+    for link in worksheet
+        .first_descendant(ns::SML, "hyperlinks")
+        .into_iter()
+        .flat_map(|links| links.find_all(ns::SML, "hyperlink"))
+    {
+        // `ref` may name a single cell or a range.
+        let Some(region) = link.attr_unqualified("ref").and_then(parse_region) else {
+            continue;
+        };
+        let rel = link
+            .attr_qualified(ns::R, "id")
+            .and_then(|id| rels.get(id))
+            .filter(|rel| rel.rel_type == HYPERLINK_REL);
+        let location = link.attr_unqualified("location");
+        let target = match (rel, location) {
+            // Excel keeps an external URL's fragment in `location`.
+            (Some(rel), Some(location)) if rel.mode == TargetMode::External => {
+                Some(classify_rel_target(true, &format!("{}#{location}", rel.target)))
+            }
+            (_, Some(location)) => Some(LinkTarget::Anchor(location.to_string())),
+            (Some(rel), None) => {
+                Some(classify_rel_target(rel.mode == TargetMode::External, &rel.target))
+            }
+            (None, None) => None,
+        };
+        if let Some(target) = target {
+            out.hyperlinks.push((region, target));
         }
     }
     out
@@ -415,6 +494,48 @@ pub(super) fn build_table(
     for (at, text) in sheet.cells.drain() {
         cells.insert(at, vec![Inline::plain(text)]);
     }
+    // A hyperlink applies to each populated cell its region covers; later
+    // entries win. Walk whichever is smaller, the region or the populated
+    // cells, so a huge range never materializes blank coordinates.
+    let mut linked: HashMap<(u32, u32), &LinkTarget> = HashMap::new();
+    for (region, target) in &sheet.hyperlinks {
+        let (r1, c1, r2, c2) = *region;
+        let area = (u64::from(r2 - r1) + 1) * (u64::from(c2 - c1) + 1);
+        if area <= cells.len() as u64 {
+            for r in r1..=r2 {
+                for c in c1..=c2 {
+                    if cells.contains_key(&(r, c)) {
+                        linked.insert((r, c), target);
+                    }
+                }
+            }
+        } else {
+            for &(r, c) in cells.keys() {
+                if (r1..=r2).contains(&r) && (c1..=c2).contains(&c) {
+                    linked.insert((r, c), target);
+                }
+            }
+        }
+    }
+    for (at, target) in linked {
+        if let Some(content) = cells.get_mut(&at) {
+            *content =
+                vec![Inline::Link { content: std::mem::take(content), target: target.clone() }];
+        }
+    }
+    // Anchors go in front of a cell's content, outside any link on it, so
+    // links never nest. Anchors on empty cells wait until the extent is known.
+    let mut empty_anchors: Vec<((u32, u32), Vec<String>)> = Vec::new();
+    for (at, ids) in sheet.anchors.drain() {
+        match cells.get_mut(&at) {
+            Some(content) => {
+                let mut anchored: Vec<Inline> = ids.into_iter().map(Inline::Anchor).collect();
+                anchored.append(content);
+                *content = anchored;
+            }
+            None => empty_anchors.push((at, ids)),
+        }
+    }
     // A merge with no surviving row or column disappears with its content.
     // One whose origin is hidden keeps its content at the first surviving
     // position it covers, so the value is not lost.
@@ -452,6 +573,13 @@ pub(super) fn build_table(
     sheet.merges.retain(|&(mr1, mc1, mr2, mc2)| mr1 <= r2 && mr2 >= r1 && mc1 <= c2 && mc2 >= c1);
     for &(mr1, mc1, mr2, mc2) in &sheet.merges {
         (r1, c1, r2, c2) = (r1.min(mr1), c1.min(mc1), r2.max(mr2), c2.max(mc2));
+    }
+    // An empty link target inside the grid gets an anchor-only cell; one
+    // outside it, or hidden, is dropped rather than widening the table.
+    for ((r, c), ids) in empty_anchors {
+        if (r1..=r2).contains(&r) && (c1..=c2).contains(&c) && !hidden_row(r) && !hidden_col(c) {
+            cells.insert((r, c), ids.into_iter().map(Inline::Anchor).collect());
+        }
     }
 
     let row_map: Vec<u32> = (r1..=r2).filter(|&r| !hidden_row(r)).collect();
@@ -672,6 +800,57 @@ fn parse_ref(r: &str) -> Option<(u32, u32)> {
     Some((row - 1, col - 1))
 }
 
+/// The workbook-wide anchor for a worksheet `location`: the lowercased target
+/// sheet, the target cell, and an id built from the sheet's own name and the
+/// canonical cell reference. A bare `B2` on two sheets therefore gets two
+/// ids, and `$B$2` and `B2` share one. `None` unless the location names a
+/// cell or range on a visible sheet.
+fn location_anchor(
+    sheet_names: &HashMap<String, &str>,
+    source_sheet: &str,
+    location: &str,
+) -> Option<(String, (u32, u32), String)> {
+    let (sheet, at) = cell_location_target(source_sheet, location)?;
+    let key = sheet.to_lowercase();
+    let name = sheet_names.get(&key)?;
+    let id = format!("{name}!{}", cell_ref(at));
+    Some((key, at, id))
+}
+
+/// A zero-based (row, column) as an A1-style reference.
+fn cell_ref((row, col): (u32, u32)) -> String {
+    let mut letters = Vec::new();
+    let mut n = col + 1;
+    while n > 0 {
+        n -= 1;
+        letters.push(char::from(b'A' + (n % 26) as u8));
+        n /= 26;
+    }
+    format!("{}{}", letters.iter().rev().collect::<String>(), row + 1)
+}
+
+/// Resolve a worksheet location to a visible workbook sheet and cell. A
+/// location without a sheet name refers to the source sheet; quoted sheet
+/// names may escape apostrophes by doubling them. A range resolves to its
+/// top-left cell.
+fn cell_location_target(source_sheet: &str, location: &str) -> Option<(String, (u32, u32))> {
+    let (sheet, cell) = match location.rsplit_once('!') {
+        Some((sheet, cell)) => {
+            let sheet = sheet.trim();
+            let sheet = sheet
+                .strip_prefix('\'')
+                .and_then(|s| s.strip_suffix('\''))
+                .unwrap_or(sheet)
+                .replace("''", "'");
+            (sheet, cell)
+        }
+        None => (source_sheet.to_string(), location),
+    };
+    let cell = cell.replace('$', "");
+    let (row, col, _, _) = parse_region(&cell)?;
+    Some((sheet, (row, col)))
+}
+
 /// A merge reference (`F1:O3`, or a single cell) as an inclusive normalized
 /// region.
 fn parse_region(r: &str) -> Option<(u32, u32, u32, u32)> {
@@ -867,6 +1046,206 @@ mod tests {
             texts(first_table(&doc)),
             vec![vec!["TRUE", "#DIV/0!", "=sum", "2026-03-15", "inline"]]
         );
+    }
+
+    #[test]
+    fn cell_hyperlinks_resolve_external_relationships_and_sheet_locations() {
+        let wb = Wb {
+            extra: vec![(
+                "xl/worksheets/_rels/sheet1.xml.rels",
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdLink" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://docs.example.test/" TargetMode="External"/></Relationships>"#,
+            )],
+            ..one_sheet(
+                r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>External</t></is></c><c r="B1" t="inlineStr"><is><t>Internal</t></is></c></row></sheetData><hyperlinks><hyperlink ref="A1" r:id="rIdLink" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/><hyperlink ref="B1" location="Sheet2!A1"/></hyperlinks>"#,
+            )
+        };
+        let doc = parse(&wb.build()).unwrap();
+        let table = first_table(&doc);
+        let link_at = |col| {
+            let CellSlot::Origin(cell) = &table.grid[0][col] else { panic!() };
+            let Block::Paragraph(inlines) = &cell.blocks[0] else { panic!() };
+            let Inline::Link { target, .. } = &inlines[0] else {
+                panic!("expected link at column {col}, got {inlines:?}")
+            };
+            target
+        };
+        assert_eq!(link_at(0), &LinkTarget::External("https://docs.example.test/".into()));
+        assert_eq!(link_at(1), &LinkTarget::Anchor("Sheet2!A1".into()));
+    }
+
+    #[test]
+    fn cell_hyperlinks_cover_ranges_and_keep_external_fragments() {
+        let wb = Wb {
+            extra: vec![(
+                "xl/worksheets/_rels/sheet1.xml.rels",
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdRange" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://range.example.test/" TargetMode="External"/><Relationship Id="rIdFrag" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://docs.example.test/page" TargetMode="External"/></Relationships>"#,
+            )],
+            ..one_sheet(
+                r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>One</t></is></c><c r="C1" t="inlineStr"><is><t>Outside</t></is></c></row><row r="2"><c r="B2" t="inlineStr"><is><t>Two</t></is></c></row><row r="3"><c r="A3" t="inlineStr"><is><t>Frag</t></is></c></row></sheetData><hyperlinks xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><hyperlink ref="A1:B2" r:id="rIdRange"/><hyperlink ref="A3" r:id="rIdFrag" location="section-2"/></hyperlinks>"#,
+            )
+        };
+        let doc = parse(&wb.build()).unwrap();
+        let table = first_table(&doc);
+        let inlines_at = |row: usize, col: usize| {
+            let CellSlot::Origin(cell) = &table.grid[row][col] else { panic!() };
+            let Block::Paragraph(inlines) = &cell.blocks[0] else { panic!() };
+            inlines.clone()
+        };
+        let range = LinkTarget::External("https://range.example.test/".into());
+        for (row, col) in [(0, 0), (1, 1)] {
+            let inlines = inlines_at(row, col);
+            let Inline::Link { target, .. } = &inlines[0] else {
+                panic!("expected link at ({row}, {col}), got {inlines:?}")
+            };
+            assert_eq!(target, &range);
+        }
+        assert!(!matches!(inlines_at(0, 2)[0], Inline::Link { .. }));
+        let inlines = inlines_at(2, 0);
+        let Inline::Link { target, .. } = &inlines[0] else { panic!("got {inlines:?}") };
+        assert_eq!(
+            target,
+            &LinkTarget::External("https://docs.example.test/page#section-2".into())
+        );
+    }
+
+    #[test]
+    fn bare_cell_locations_on_different_sheets_get_distinct_anchors() {
+        let wb = Wb {
+            sheets: vec![
+                (
+                    "Sheet1",
+                    "",
+                    r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Jump1</t></is></c></row><row r="2"><c r="B2" t="inlineStr"><is><t>One</t></is></c></row></sheetData><hyperlinks><hyperlink ref="A1" location="B2"/></hyperlinks>"#,
+                ),
+                (
+                    "Sheet2",
+                    "",
+                    r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Jump2</t></is></c></row><row r="2"><c r="B2" t="inlineStr"><is><t>Two</t></is></c></row></sheetData><hyperlinks><hyperlink ref="A1" location="$B$2"/></hyperlinks>"#,
+                ),
+            ],
+            ..Wb::default()
+        };
+
+        let doc = parse(&wb.build()).unwrap();
+        let markdown = crate::render::markdown::document_to_markdown(&doc);
+
+        assert!(markdown.contains("[Jump1](#sheet1-b2)"), "{markdown}");
+        assert!(markdown.contains("[Jump2](#sheet2-b2)"), "{markdown}");
+        assert_eq!(markdown.matches("<a id=\"sheet1-b2\"></a>").count(), 1, "{markdown}");
+        assert_eq!(markdown.matches("<a id=\"sheet2-b2\"></a>").count(), 1, "{markdown}");
+    }
+
+    #[test]
+    fn links_to_empty_cells_inside_the_table_get_an_anchor() {
+        let wb = Wb {
+            sheets: vec![
+                (
+                    "Sheet1",
+                    "",
+                    r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Jump</t></is></c><c r="B1" t="inlineStr"><is><t>Far</t></is></c></row></sheetData><hyperlinks><hyperlink ref="A1" location="Sheet2!B2"/><hyperlink ref="B1" location="Sheet2!Z99"/></hyperlinks>"#,
+                ),
+                (
+                    "Sheet2",
+                    "",
+                    r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Corner</t></is></c></row><row r="3"><c r="C3" t="inlineStr"><is><t>End</t></is></c></row></sheetData>"#,
+                ),
+            ],
+            ..Wb::default()
+        };
+
+        let doc = parse(&wb.build()).unwrap();
+        let markdown = crate::render::markdown::document_to_markdown(&doc);
+
+        assert!(markdown.contains("[Jump](#sheet2-b2)"), "{markdown}");
+        assert_eq!(markdown.matches("<a id=\"sheet2-b2\"></a>").count(), 1, "{markdown}");
+        // Z99 lies outside Sheet2's populated range: no anchor, no wider table.
+        assert!(!markdown.contains("sheet2-z99"), "{markdown}");
+        assert!(!markdown.contains("[Far]"), "{markdown}");
+    }
+
+    #[test]
+    fn anchors_on_linked_cells_sit_beside_the_link() {
+        let wb = Wb {
+            sheets: vec![
+                (
+                    "Sheet1",
+                    "",
+                    r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Jump</t></is></c></row></sheetData><hyperlinks><hyperlink ref="A1" location="Sheet2!A1"/></hyperlinks>"#,
+                ),
+                (
+                    "Sheet2",
+                    "",
+                    r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Target</t></is></c></row></sheetData><hyperlinks><hyperlink ref="A1" location="Sheet1!A1"/></hyperlinks>"#,
+                ),
+            ],
+            ..Wb::default()
+        };
+
+        let doc = parse(&wb.build()).unwrap();
+        let markdown = crate::render::markdown::document_to_markdown(&doc);
+
+        assert!(markdown.contains("<a id=\"sheet2-a1\"></a>[Target](#sheet1-a1)"), "{markdown}");
+        assert!(markdown.contains("<a id=\"sheet1-a1\"></a>[Jump](#sheet2-a1)"), "{markdown}");
+    }
+
+    #[test]
+    fn range_locations_anchor_to_the_top_left_cell() {
+        assert_eq!(
+            cell_location_target("S", "'My Sheet'!$C$3:D9"),
+            Some(("My Sheet".into(), (2, 2)))
+        );
+        assert_eq!(cell_ref((0, 0)), "A1");
+        assert_eq!(cell_ref((9, 26)), "AA10");
+    }
+
+    #[test]
+    fn repeated_links_to_one_cell_emit_one_anchor() {
+        let wb = Wb {
+            sheets: vec![
+                (
+                    "Sheet1",
+                    "",
+                    r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>First</t></is></c><c r="B1" t="inlineStr"><is><t>Second</t></is></c></row></sheetData><hyperlinks><hyperlink ref="A1" location="Sheet2!B2"/><hyperlink ref="B1" location="Sheet2!B2"/></hyperlinks>"#,
+                ),
+                (
+                    "Sheet2",
+                    "",
+                    r#"<sheetData><row r="2"><c r="B2" t="inlineStr"><is><t>Target</t></is></c></row></sheetData>"#,
+                ),
+            ],
+            ..Wb::default()
+        };
+
+        let doc = parse(&wb.build()).unwrap();
+        let markdown = crate::render::markdown::document_to_markdown(&doc);
+
+        assert_eq!(markdown.matches("<a id=\"sheet2-b2\"></a>").count(), 1, "{markdown}");
+        assert_eq!(markdown.matches("(#sheet2-b2)").count(), 2, "{markdown}");
+    }
+
+    #[test]
+    fn sheet_location_hyperlinks_render_with_a_target_anchor() {
+        let wb = Wb {
+            sheets: vec![
+                (
+                    "Sheet1",
+                    "",
+                    r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Jump</t></is></c></row></sheetData><hyperlinks><hyperlink ref="A1" location="Sheet2!B2"/></hyperlinks>"#,
+                ),
+                (
+                    "Sheet2",
+                    "",
+                    r#"<sheetData><row r="2"><c r="B2" t="inlineStr"><is><t>Target</t></is></c></row></sheetData>"#,
+                ),
+            ],
+            ..Wb::default()
+        };
+
+        let doc = parse(&wb.build()).unwrap();
+        let markdown = crate::render::markdown::document_to_markdown(&doc);
+
+        assert!(markdown.contains("[Jump](#sheet2-b2)"), "{markdown}");
+        assert!(markdown.contains("<a id=\"sheet2-b2\"></a>"), "{markdown}");
     }
 
     #[test]
