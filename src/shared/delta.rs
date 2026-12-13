@@ -2,7 +2,7 @@
 //! either explicitly on, explicitly off, or unset (inherit); only after the
 //! full cascade is a delta collapsed into the model's resolved [`Style`].
 
-use crate::model::{Inline, Style};
+use crate::model::{Inline, Style, VertAlign};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StyleDelta {
@@ -10,6 +10,9 @@ pub struct StyleDelta {
     pub italic: Option<bool>,
     pub strike: Option<bool>,
     pub code: Option<bool>,
+    /// Explicit baseline is a value, not "unset": it cancels an inherited
+    /// superscript.
+    pub vert_align: Option<VertAlign>,
 }
 
 impl StyleDelta {
@@ -21,6 +24,7 @@ impl StyleDelta {
             italic: child.italic.or(self.italic),
             strike: child.strike.or(self.strike),
             code: child.code.or(self.code),
+            vert_align: child.vert_align.or(self.vert_align),
         }
     }
 
@@ -30,6 +34,7 @@ impl StyleDelta {
             italic: self.italic.unwrap_or(base.italic),
             strike: self.strike.unwrap_or(base.strike),
             code: self.code.unwrap_or(base.code),
+            vert_align: self.vert_align.unwrap_or(base.vert_align),
         }
     }
 
@@ -52,6 +57,11 @@ pub fn rebase_emphasis(inlines: &mut [Inline], base: Style) {
                 style.bold &= !base.bold;
                 style.italic &= !base.italic;
                 style.strike &= !base.strike;
+                // A raised or lowered heading style is typography too: only a
+                // run that differs from it keeps its own alignment.
+                if base.vert_align != VertAlign::Baseline && style.vert_align == base.vert_align {
+                    style.vert_align = VertAlign::Baseline;
+                }
             }
             Inline::Link { content, .. } => rebase_emphasis(content, base),
             _ => {}
@@ -76,5 +86,32 @@ mod tests {
         let child = StyleDelta { italic: Some(false), ..Default::default() };
         let resolved = base.merge(child).resolve();
         assert!(resolved.bold && !resolved.italic);
+    }
+
+    #[test]
+    fn explicit_baseline_cancels_an_inherited_raise() {
+        let base = StyleDelta { vert_align: Some(VertAlign::Superscript), ..Default::default() };
+        let child = StyleDelta { vert_align: Some(VertAlign::Baseline), ..Default::default() };
+        assert_eq!(base.merge(child).resolve(), Style::PLAIN);
+        assert_eq!(base.merge(StyleDelta::default()).resolve().vert_align, VertAlign::Superscript);
+    }
+
+    #[test]
+    fn rebase_drops_the_heading_styles_own_alignment() {
+        let raised = Style { vert_align: VertAlign::Superscript, ..Style::PLAIN };
+        let lowered = Style { vert_align: VertAlign::Subscript, ..Style::PLAIN };
+        let mut inlines = vec![
+            Inline::Text { text: "Title".into(), style: raised },
+            Inline::Text { text: "2".into(), style: lowered },
+        ];
+        rebase_emphasis(&mut inlines, raised);
+        let aligns: Vec<VertAlign> = inlines
+            .iter()
+            .map(|i| match i {
+                Inline::Text { style, .. } => style.vert_align,
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(aligns, [VertAlign::Baseline, VertAlign::Subscript]);
     }
 }

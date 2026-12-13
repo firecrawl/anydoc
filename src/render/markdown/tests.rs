@@ -1,7 +1,7 @@
 use super::document_to_markdown;
 use crate::model::{
     AnchorId, Block, Cell, Document, GridBuilder, ImageSource, Inline, LinkTarget, List, ListItem,
-    MarkerKind, Note, NoteKind, Style, Table, TableKind,
+    MarkerKind, Note, NoteKind, Style, Table, TableKind, VertAlign,
 };
 
 fn doc(blocks: Vec<Block>) -> String {
@@ -20,8 +20,10 @@ fn table_from(rows: Vec<Vec<Cell>>, header_rows: usize) -> Block {
     Block::Table(Table::from_rows(rows, header_rows, TableKind::Data))
 }
 
-const BOLD: Style = Style { bold: true, italic: false, strike: false, code: false };
-const ITALIC: Style = Style { bold: false, italic: true, strike: false, code: false };
+const BOLD: Style = Style { bold: true, ..Style::PLAIN };
+const ITALIC: Style = Style { italic: true, ..Style::PLAIN };
+const SUP: Style = Style { vert_align: VertAlign::Superscript, ..Style::PLAIN };
+const SUB: Style = Style { vert_align: VertAlign::Subscript, ..Style::PLAIN };
 
 #[test]
 fn heading_and_paragraph() {
@@ -239,9 +241,40 @@ fn adjacent_same_style_runs_merged() {
 fn bold_italic_combo() {
     let md = doc(vec![Block::Paragraph(vec![styled(
         "both",
-        Style { bold: true, italic: true, strike: false, code: false },
+        Style { bold: true, italic: true, ..Style::PLAIN },
     )])]);
     assert_eq!(md, "***both***\n");
+}
+
+#[test]
+fn superscript_and_subscript_render_as_html_and_stay_apart_from_the_base() {
+    let md = doc(vec![Block::Paragraph(vec![
+        Inline::plain("Mass 10"),
+        styled("8", SUP),
+        Inline::plain(" M"),
+        styled("sun", SUB),
+        Inline::plain(", water is H"),
+        styled("2", SUB),
+        Inline::plain("O."),
+    ])]);
+    assert_eq!(md, "Mass 10<sup>8</sup> M<sub>sun</sub>, water is H<sub>2</sub>O.\n");
+}
+
+#[test]
+fn emphasis_nests_inside_the_tags_and_edge_space_stays_outside() {
+    // `10**<sup>-2</sup>**` would not be bold: `**` between `0` and `<` cannot open.
+    let md = doc(vec![Block::Paragraph(vec![
+        Inline::plain("10"),
+        styled("-2 ", Style { bold: true, vert_align: VertAlign::Superscript, ..Style::PLAIN }),
+        Inline::plain("cm"),
+    ])]);
+    assert_eq!(md, "10<sup>**-2**</sup> cm\n");
+}
+
+#[test]
+fn raised_text_is_escaped_like_any_styled_text() {
+    let md = doc(vec![Block::Paragraph(vec![Inline::plain("Note"), styled("*", SUP)])]);
+    assert_eq!(md, "Note<sup>\\*</sup>\n");
 }
 
 #[test]

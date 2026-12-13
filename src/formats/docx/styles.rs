@@ -4,10 +4,11 @@
 //! style hierarchy a `true` specification toggles the inherited value and a
 //! `false` specification leaves it unchanged, so the style layers contribute
 //! a true-count *parity* XORed over the `docDefaults` base. Direct run
-//! formatting is absolute on/off.
+//! formatting is absolute on/off. `vertAlign` is not a toggle: the nearest
+//! specification along the chain wins, and direct formatting beats it.
 
 use crate::error::ConvertError;
-use crate::model::Style;
+use crate::model::{Style, VertAlign};
 use crate::package::xml::{Element, ns};
 use crate::shared::blockstyle::{self, BlockStyle};
 use crate::shared::chain::StyleChains;
@@ -36,6 +37,7 @@ impl Toggles {
             italic: base.italic ^ self.italic,
             strike: base.strike ^ self.strike,
             code: base.code,
+            vert_align: base.vert_align,
         }
     }
 }
@@ -87,6 +89,12 @@ impl<'a> Styles<'a> {
             None
         })?;
         Ok(parity)
+    }
+
+    /// The `vertAlign` a style sets, from the nearest style along its
+    /// `basedOn` chain that specifies one.
+    pub fn vert_align(&self, id: &str) -> Result<Option<VertAlign>, ConvertError> {
+        self.chains.walk(id, |style| style.find(ns::W, "rPr").and_then(vert_align))
     }
 
     /// Heading level a paragraph style resolves to, from its name
@@ -184,6 +192,18 @@ pub fn rpr_delta(rpr: &Element) -> StyleDelta {
             None
         },
         code: None,
+        vert_align: vert_align(rpr),
+    }
+}
+
+/// `w:vertAlign` (ST_VerticalAlignRun): `superscript`, `subscript`, or
+/// `baseline`, which is a value of its own and cancels an inherited one.
+pub fn vert_align(rpr: &Element) -> Option<VertAlign> {
+    match rpr.find(ns::W, "vertAlign")?.attr(ns::W, "val")? {
+        "superscript" => Some(VertAlign::Superscript),
+        "subscript" => Some(VertAlign::Subscript),
+        "baseline" => Some(VertAlign::Baseline),
+        _ => None,
     }
 }
 
@@ -242,5 +262,21 @@ mod tests {
         let styles = Styles::parse(root.find(ns::W, "styles").unwrap());
         assert_eq!(styles.run_toggles("NotBold").unwrap(), Toggles::default());
         assert!(styles.run_toggles("Flip").unwrap().bold);
+    }
+
+    #[test]
+    fn vert_align_takes_the_nearest_specification_in_the_chain() {
+        let styles_xml = r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+            <w:style w:type="character" w:styleId="Raised"><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>
+            <w:style w:type="character" w:styleId="Level"><w:basedOn w:val="Raised"/><w:rPr><w:vertAlign w:val="baseline"/></w:rPr></w:style>
+            <w:style w:type="character" w:styleId="Leaf"><w:basedOn w:val="Level"/></w:style>
+            <w:style w:type="character" w:styleId="RaisedLeaf"><w:basedOn w:val="Raised"/></w:style>
+        </w:styles>"#;
+        let root = parse(styles_xml);
+        let styles = Styles::parse(root.find(ns::W, "styles").unwrap());
+        assert_eq!(styles.vert_align("Raised").unwrap(), Some(VertAlign::Superscript));
+        assert_eq!(styles.vert_align("RaisedLeaf").unwrap(), Some(VertAlign::Superscript));
+        assert_eq!(styles.vert_align("Leaf").unwrap(), Some(VertAlign::Baseline));
+        assert_eq!(styles.vert_align("Missing").unwrap(), None);
     }
 }

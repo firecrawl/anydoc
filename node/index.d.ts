@@ -263,6 +263,8 @@ export interface Style {
   italic: boolean
   strike: boolean
   code: boolean
+  /** Raised or lowered off the baseline. */
+  vertAlign: VertAlign
 }
 
 /**
@@ -282,6 +284,12 @@ export declare const enum TableKind {
   data = 'data',
   /** Layout scaffolding (text boxes, positioning tables). */
   layout = 'layout'
+}
+
+export declare const enum VertAlign {
+  baseline = 'baseline',
+  superscript = 'superscript',
+  subscript = 'subscript'
 }
 
 /**

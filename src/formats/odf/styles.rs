@@ -6,6 +6,7 @@
 //! from two separately parsed trees (`styles.xml` and `content.xml`).
 
 use crate::error::ConvertError;
+use crate::model::VertAlign;
 use crate::package::xml::{Element, ns};
 use crate::shared::blockstyle::{self, BlockStyle};
 use crate::shared::delta::StyleDelta;
@@ -234,5 +235,26 @@ pub fn text_properties_delta(elem: &Element) -> StyleDelta {
         italic: props.attr(ns::FO, "font-style").map(|s| s == "italic" || s == "oblique"),
         strike: props.attr(ns::STYLE, "text-line-through-style").map(|lt| lt != "none"),
         code: None,
+        vert_align: props.attr(ns::STYLE, "text-position").and_then(text_position_vert_align),
     }
+}
+
+/// `style:text-position`: `super`, `sub`, or a signed percentage offset
+/// (`33%`, `-33%`), optionally followed by the font-size scale. `0%` is an
+/// explicit baseline.
+fn text_position_vert_align(value: &str) -> Option<VertAlign> {
+    let position = value.split_whitespace().next()?;
+    match position {
+        "super" => return Some(VertAlign::Superscript),
+        "sub" => return Some(VertAlign::Subscript),
+        _ => {}
+    }
+    let offset: f64 = position.trim_end_matches('%').parse().ok()?;
+    Some(if offset > 0.0 {
+        VertAlign::Superscript
+    } else if offset < 0.0 {
+        VertAlign::Subscript
+    } else {
+        VertAlign::Baseline
+    })
 }

@@ -1,15 +1,16 @@
 //! (X)HTML element tree -> model blocks. Used by the EPUB frontend.
 //!
 //! Applies a deliberately small CSS subset - the semantic properties only:
-//! `font-weight`, `font-style`, `text-decoration: line-through`, and
-//! `display: none` - from inline `style` attributes and element/class rules.
+//! `font-weight`, `font-style`, `text-decoration: line-through`,
+//! `vertical-align: super | sub | baseline`, and `display: none` - from inline
+//! `style` attributes and element/class rules.
 //! Tables build the canonical grid (`rowspan`/`colspan`); ordered lists honor
 //! `start`, `reversed`, `type`, and per-item `value`.
 
 use crate::error::ConvertError;
 use crate::model::{
     AnchorId, Block, Cell, GridBuilder, ImageSource, Inline, LinkTarget, List, ListItem,
-    MarkerKind, TableKind, inlines_are_empty, inlines_to_plain_text,
+    MarkerKind, TableKind, VertAlign, inlines_are_empty, inlines_to_plain_text,
 };
 use crate::package::xml::{Element, Node};
 use crate::shared::delta::{StyleDelta, rebase_emphasis};
@@ -195,6 +196,12 @@ fn parse_declarations(body: &str) -> DeclProps {
                     props.delta.strike = Some(false);
                 }
             }
+            "vertical-align" => match value.as_str() {
+                "super" => props.delta.vert_align = Some(VertAlign::Superscript),
+                "sub" => props.delta.vert_align = Some(VertAlign::Subscript),
+                "baseline" => props.delta.vert_align = Some(VertAlign::Baseline),
+                _ => {}
+            },
             "display" => {
                 props.hidden = Some(value == "none");
             }
@@ -696,6 +703,8 @@ fn merge_inline_tag(elem: &Element, mut delta: StyleDelta) -> StyleDelta {
         "i" | "em" | "cite" | "dfn" | "var" => delta.italic = Some(true),
         "s" | "del" | "strike" => delta.strike = Some(true),
         "code" | "kbd" | "samp" | "tt" => delta.code = Some(true),
+        "sup" => delta.vert_align = Some(VertAlign::Superscript),
+        "sub" => delta.vert_align = Some(VertAlign::Subscript),
         _ => {}
     }
     delta
@@ -857,6 +866,37 @@ mod tests {
     }
 
     #[test]
+    fn sup_sub_tags_and_vertical_align_raise_and_lower_runs() {
+        let vert = |html: &str, css: &str| {
+            let out = blocks_with_css(html, css);
+            let Block::Paragraph(inlines) = &out[0] else { panic!("expected paragraph") };
+            inlines
+                .iter()
+                .filter_map(|i| match i {
+                    Inline::Text { text, style } => Some((text.clone(), style.vert_align)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            vert("<body><p>10<sup>8</sup> H<sub>2</sub>O</p></body>", ""),
+            vec![
+                ("10".to_string(), VertAlign::Baseline),
+                ("8".to_string(), VertAlign::Superscript),
+                (" H".to_string(), VertAlign::Baseline),
+                ("2".to_string(), VertAlign::Subscript),
+                ("O".to_string(), VertAlign::Baseline),
+            ]
+        );
+        let out = vert(
+            r#"<body><p>x<span class="up">2</span><sup style="vertical-align: baseline">n</sup></p></body>"#,
+            ".up { vertical-align: super }",
+        );
+        assert_eq!(out[1], ("2".to_string(), VertAlign::Superscript));
+        assert_eq!(out[2], ("n".to_string(), VertAlign::Baseline));
+    }
+
+    #[test]
     fn inline_style_overrides_the_tag_default() {
         // M7: `<b style="font-weight: normal">` renders plain.
         let out = blocks(r#"<body><p><b style="font-weight: normal">x</b></p></body>"#);
@@ -870,6 +910,20 @@ mod tests {
         let out = blocks_with_css(r#"<body><p><span class="x">x</span></p></body>"#, css);
         let Block::Paragraph(inlines) = &out[0] else { panic!() };
         assert!(first_text_style(inlines).bold);
+    }
+
+    #[test]
+    fn heading_vertical_align_stays_out_of_its_content() {
+        let css = "h2 { vertical-align: super }";
+        let out = blocks_with_css("<body><h2>title <sub>2</sub></h2></body>", css);
+        let Block::Heading { content, .. } = &out[0] else { panic!("{out:?}") };
+        assert_eq!(first_text_style(content), Style::PLAIN);
+        let Some(Inline::Text { style, .. }) =
+            content.iter().rfind(|i| matches!(i, Inline::Text { .. }))
+        else {
+            panic!()
+        };
+        assert_eq!(style.vert_align, VertAlign::Subscript);
     }
 
     #[test]

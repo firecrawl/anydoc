@@ -1,6 +1,8 @@
 //! Inline run normalization and rendering.
 
-use crate::model::{ImageSource, Inline, LinkTarget, Style, checkbox_text, inlines_are_empty};
+use crate::model::{
+    ImageSource, Inline, LinkTarget, Style, VertAlign, checkbox_text, inlines_are_empty,
+};
 use crate::render::markdown::Ctx;
 use crate::render::markdown::escape::{
     Delims, EscapeOpts, InlineContext, backtick_fence, escape_cell_code_span, escape_text,
@@ -331,7 +333,17 @@ fn render_text_run(
     if !lead.is_empty() {
         out.push_str(lead);
     }
+    // GFM has no superscript syntax; `<sup>`/`<sub>` are the inline HTML
+    // GitHub renders. Outermost: the tags are punctuation to the emphasis
+    // rules, so delimiters inside them flank whatever the core starts or ends
+    // with (`10<sup>**-2**</sup>` is bold, `10**<sup>-2</sup>**` is not).
+    let (raise_open, raise_close) = match style.vert_align {
+        VertAlign::Baseline => ("", ""),
+        VertAlign::Superscript => ("<sup>", "</sup>"),
+        VertAlign::Subscript => ("<sub>", "</sub>"),
+    };
     if !core.is_empty() {
+        out.push_str(raise_open);
         if style.code {
             push_code_span(core, ctx, out);
         } else {
@@ -354,6 +366,7 @@ fn render_text_run(
             ));
             out.push_str(&close);
         }
+        out.push_str(raise_close);
     }
     if !trail.is_empty() {
         out.push_str(trail);
