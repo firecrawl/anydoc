@@ -188,11 +188,31 @@ pub struct Style {
     pub italic: bool,
     pub strike: bool,
     pub code: bool,
+    /// Raised or lowered off the baseline.
+    pub vert_align: VertAlign,
+}
+
+#[napi(string_enum)]
+#[allow(non_camel_case_types)]
+pub enum VertAlign {
+    baseline,
+    superscript,
+    subscript,
 }
 
 impl From<model::Style> for Style {
     fn from(style: model::Style) -> Self {
-        Style { bold: style.bold, italic: style.italic, strike: style.strike, code: style.code }
+        Style {
+            bold: style.bold,
+            italic: style.italic,
+            strike: style.strike,
+            code: style.code,
+            vert_align: match style.vert_align {
+                model::VertAlign::Baseline => VertAlign::baseline,
+                model::VertAlign::Superscript => VertAlign::superscript,
+                model::VertAlign::Subscript => VertAlign::subscript,
+            },
+        }
     }
 }
 

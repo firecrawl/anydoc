@@ -93,6 +93,7 @@ class AnydocTest(unittest.TestCase):
         self.assertIsInstance(heading.content[0].text, str)
         self.assertEqual(heading.content[0].kind, "text")
         self.assertIsInstance(heading.content[0].style.bold, bool)
+        self.assertEqual(heading.content[0].style.vert_align, "baseline")
 
     def test_to_document_carries_embedded_assets_as_bytes(self):
         document = anydoc.to_document(RICH.read_bytes(), "docx")

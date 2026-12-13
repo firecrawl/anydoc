@@ -201,16 +201,37 @@ impl From<model::Inline> for Inline {
 
 /// Fully resolved character style.
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Style {
     pub bold: bool,
     pub italic: bool,
     pub strike: bool,
     pub code: bool,
+    /// Raised or lowered off the baseline.
+    pub vert_align: VertAlign,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum VertAlign {
+    Baseline,
+    Superscript,
+    Subscript,
 }
 
 impl From<model::Style> for Style {
     fn from(style: model::Style) -> Self {
-        Style { bold: style.bold, italic: style.italic, strike: style.strike, code: style.code }
+        Style {
+            bold: style.bold,
+            italic: style.italic,
+            strike: style.strike,
+            code: style.code,
+            vert_align: match style.vert_align {
+                model::VertAlign::Baseline => VertAlign::Baseline,
+                model::VertAlign::Superscript => VertAlign::Superscript,
+                model::VertAlign::Subscript => VertAlign::Subscript,
+            },
+        }
     }
 }
 

@@ -51,6 +51,7 @@ test('toDocument exposes the document model', async () => {
   assert.equal(typeof heading.content[0].text, 'string')
   assert.equal(heading.content[0].kind, 'text')
   assert.equal(typeof heading.content[0].style.bold, 'boolean')
+  assert.equal(heading.content[0].style.vertAlign, 'baseline')
 })
 
 test('toDocument carries embedded assets as buffers', async () => {

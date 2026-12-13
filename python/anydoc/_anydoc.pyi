@@ -136,6 +136,8 @@ class Style:
     italic: bool
     strike: bool
     code: bool
+    vert_align: Literal["baseline", "superscript", "subscript"]
+    """Raised or lowered off the baseline."""
 
 @final
 class LinkTarget:

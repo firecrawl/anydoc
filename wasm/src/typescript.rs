@@ -120,7 +120,11 @@ export interface Style {
   italic: boolean
   strike: boolean
   code: boolean
+  /** Raised or lowered off the baseline. */
+  vertAlign: VertAlign
 }
+
+export type VertAlign = 'baseline' | 'superscript' | 'subscript'
 
 export type LinkTargetKind =
   /** Absolute URL with a scheme. */

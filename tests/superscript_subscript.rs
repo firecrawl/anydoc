@@ -87,6 +87,21 @@ fn docx_character_style_vert_align_and_direct_baseline_cancels_it() {
     assert_eq!(md.trim_end(), "x<sup>2</sup> y3");
 }
 
+#[test]
+fn docx_paragraph_style_vert_align_is_inherited_and_direct_baseline_cancels_it() {
+    // A paragraph style raises every run of the paragraph through `basedOn`;
+    // a run with direct `baseline` sits on the line.
+    let styles = r#"<w:style w:type="paragraph" w:styleId="RaisedPara"><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="RaisedChild"><w:basedOn w:val="RaisedPara"/></w:style>"#;
+    let p = [
+        r#"<w:pPr><w:pStyle w:val="RaisedChild"/></w:pPr>"#.to_string(),
+        w_run("up", ""),
+        w_run("down", r#"<w:vertAlign w:val="baseline"/>"#),
+    ]
+    .concat();
+    let md = to_markdown_bytes(&docx(&p, styles), Format::Docx).unwrap();
+    assert_eq!(md.trim_end(), "<sup>up</sup>down");
+}
+
 const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 const P: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
 const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -138,7 +153,7 @@ fn pptx_baseline_offset() {
     ]
     .concat();
     let md = to_markdown_bytes(&pptx(&p), Format::Pptx).unwrap();
-    assert!(md.contains(EXPECTED), "{md}");
+    assert_eq!(md.trim_end(), EXPECTED, "{md}");
 }
 
 fn odt(spans: &str) -> Vec<u8> {
@@ -151,6 +166,9 @@ fn odt(spans: &str) -> Vec<u8> {
         <office:automatic-styles>
           <style:style style:name="Up" style:family="text"><style:text-properties style:text-position="super 58%"/></style:style>
           <style:style style:name="Down" style:family="text"><style:text-properties style:text-position="-33% 58%"/></style:style>
+          <style:style style:name="BareSuper" style:family="text"><style:text-properties style:text-position="super"/></style:style>
+          <style:style style:name="BareSub" style:family="text"><style:text-properties style:text-position="sub"/></style:style>
+          <style:style style:name="Level" style:family="text" style:parent-style-name="Up"><style:text-properties style:text-position="0% 100%"/></style:style>
         </office:automatic-styles>
         <office:body><office:text><text:p>{spans}</text:p></office:text></office:body>
         </office:document-content>"#
@@ -166,4 +184,14 @@ fn odt_text_position() {
     )
     .unwrap();
     assert_eq!(md.trim_end(), EXPECTED);
+}
+
+#[test]
+fn odt_bare_keywords_and_an_explicit_baseline_under_a_raised_parent() {
+    let md = to_markdown_bytes(
+        &odt(r#"a<text:span text:style-name="BareSuper">2</text:span> b<text:span text:style-name="BareSub">3</text:span> c<text:span text:style-name="Level">4</text:span>"#),
+        Format::Odt,
+    )
+    .unwrap();
+    assert_eq!(md.trim_end(), "a<sup>2</sup> b<sub>3</sub> c4");
 }

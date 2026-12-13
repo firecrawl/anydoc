@@ -913,6 +913,20 @@ mod tests {
     }
 
     #[test]
+    fn heading_vertical_align_stays_out_of_its_content() {
+        let css = "h2 { vertical-align: super }";
+        let out = blocks_with_css("<body><h2>title <sub>2</sub></h2></body>", css);
+        let Block::Heading { content, .. } = &out[0] else { panic!("{out:?}") };
+        assert_eq!(first_text_style(content), Style::PLAIN);
+        let Some(Inline::Text { style, .. }) =
+            content.iter().rfind(|i| matches!(i, Inline::Text { .. }))
+        else {
+            panic!()
+        };
+        assert_eq!(style.vert_align, VertAlign::Subscript);
+    }
+
+    #[test]
     fn heading_styling_stays_out_of_its_content() {
         // A heading's own CSS is how the heading looks, so it does not reach
         // the runs; emphasis a child adds beyond it still does.

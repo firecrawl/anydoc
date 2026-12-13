@@ -263,4 +263,20 @@ mod tests {
         assert_eq!(styles.run_toggles("NotBold").unwrap(), Toggles::default());
         assert!(styles.run_toggles("Flip").unwrap().bold);
     }
+
+    #[test]
+    fn vert_align_takes_the_nearest_specification_in_the_chain() {
+        let styles_xml = r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+            <w:style w:type="character" w:styleId="Raised"><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>
+            <w:style w:type="character" w:styleId="Level"><w:basedOn w:val="Raised"/><w:rPr><w:vertAlign w:val="baseline"/></w:rPr></w:style>
+            <w:style w:type="character" w:styleId="Leaf"><w:basedOn w:val="Level"/></w:style>
+            <w:style w:type="character" w:styleId="RaisedLeaf"><w:basedOn w:val="Raised"/></w:style>
+        </w:styles>"#;
+        let root = parse(styles_xml);
+        let styles = Styles::parse(root.find(ns::W, "styles").unwrap());
+        assert_eq!(styles.vert_align("Raised").unwrap(), Some(VertAlign::Superscript));
+        assert_eq!(styles.vert_align("RaisedLeaf").unwrap(), Some(VertAlign::Superscript));
+        assert_eq!(styles.vert_align("Leaf").unwrap(), Some(VertAlign::Baseline));
+        assert_eq!(styles.vert_align("Missing").unwrap(), None);
+    }
 }

@@ -162,11 +162,23 @@ pub struct Style {
     italic: bool,
     strike: bool,
     code: bool,
+    /// baseline, superscript or subscript.
+    vert_align: &'static str,
 }
 
 impl From<model::Style> for Style {
     fn from(style: model::Style) -> Self {
-        Style { bold: style.bold, italic: style.italic, strike: style.strike, code: style.code }
+        Style {
+            bold: style.bold,
+            italic: style.italic,
+            strike: style.strike,
+            code: style.code,
+            vert_align: match style.vert_align {
+                model::VertAlign::Baseline => "baseline",
+                model::VertAlign::Superscript => "superscript",
+                model::VertAlign::Subscript => "subscript",
+            },
+        }
     }
 }
 
