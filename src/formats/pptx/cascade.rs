@@ -3,6 +3,7 @@
 //! placeholder / `txStyles` -> presentation `defaultTextStyle`, with
 //! explicit-off states honored at every layer.
 
+use crate::model::VertAlign;
 use crate::package::xml::{Element, ns};
 use crate::shared::delta::StyleDelta;
 use crate::shared::list::MarkerKind;
@@ -137,7 +138,23 @@ pub fn rpr_delta(rpr: &Element) -> StyleDelta {
         italic: on_off("i"),
         strike: rpr.attr(ns::A, "strike").map(|v| matches!(v, "sngStrike" | "dblStrike")),
         code: None,
+        vert_align: rpr.attr(ns::A, "baseline").and_then(baseline_vert_align),
     }
+}
+
+/// `baseline` (ST_Percentage): the run's offset off the baseline, positive
+/// raised and negative lowered (`30000` is 30% in thousandths, the strict
+/// schema writes `30%`). `0` is an explicit baseline that cancels an
+/// inherited offset.
+fn baseline_vert_align(value: &str) -> Option<VertAlign> {
+    let offset: f64 = value.trim().trim_end_matches('%').parse().ok()?;
+    Some(if offset > 0.0 {
+        VertAlign::Superscript
+    } else if offset < 0.0 {
+        VertAlign::Subscript
+    } else {
+        VertAlign::Baseline
+    })
 }
 
 /// A placeholder shape's identity and level styles inside a layout/master.

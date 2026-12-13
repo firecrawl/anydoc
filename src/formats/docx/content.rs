@@ -261,7 +261,12 @@ fn parse_paragraph(p: &Element, ctx: &Ctx) -> Result<(ParaKind, Vec<Piece>), Con
         Some(id) => ctx.styles.run_toggles(id)?,
         None => Default::default(),
     };
-    let paragraph_level = parity.apply_over(ctx.styles.doc_defaults);
+    let mut paragraph_level = parity.apply_over(ctx.styles.doc_defaults);
+    if let Some(id) = pstyle_id
+        && let Some(vert_align) = ctx.styles.vert_align(id)?
+    {
+        paragraph_level.vert_align = vert_align;
+    }
 
     let kind = match heading {
         Some(level) => {
@@ -466,12 +471,17 @@ impl<'a, 'b, 'e> InlineWalker<'a, 'b, 'e> {
             Some(rpr) => {
                 // Character-style chain: another toggle layer over the
                 // paragraph-level value. Direct formatting is absolute.
-                let char_parity = match rpr.find(ns::W, "rStyle").and_then(|e| e.attr(ns::W, "val"))
-                {
+                let char_style = rpr.find(ns::W, "rStyle").and_then(|e| e.attr(ns::W, "val"));
+                let char_parity = match char_style {
                     Some(id) => self.ctx.styles.run_toggles(id)?,
                     None => Default::default(),
                 };
-                let with_char = char_parity.apply_over(self.base);
+                let mut with_char = char_parity.apply_over(self.base);
+                if let Some(id) = char_style
+                    && let Some(vert_align) = self.ctx.styles.vert_align(id)?
+                {
+                    with_char.vert_align = vert_align;
+                }
                 rpr_delta(rpr).apply(with_char)
             }
             None => self.base,

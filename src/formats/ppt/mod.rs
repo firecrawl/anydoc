@@ -550,8 +550,7 @@ impl Extractor {
             let style = Style {
                 bold: char_run.and_then(|r| r.bold).or(d.bold).unwrap_or(false),
                 italic: char_run.and_then(|r| r.italic).or(d.italic).unwrap_or(false),
-                strike: false,
-                code: false,
+                ..Style::PLAIN
             };
             if c == '\r' {
                 if !run_text.is_empty() {
