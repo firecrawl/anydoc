@@ -440,6 +440,11 @@ impl<'a, 'b, 'e> InlineWalker<'a, 'b, 'e> {
                         self.walk(content)?;
                     }
                 }
+                "ruby" => {
+                    if let Some(base) = child.find(ns::W, "rubyBase") {
+                        self.walk(base)?;
+                    }
+                }
                 // `moveTo` is moved-in text — part of the final document;
                 // `customXml` wraps ordinary run content.
                 "smartTag" | "ins" | "bdo" | "dir" | "moveTo" | "customXml" => self.walk(child)?,
