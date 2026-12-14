@@ -83,10 +83,6 @@ pub fn resolve_header_rows(table: &Table, declared: usize) -> usize {
             }
             return 0;
         }
-        // A label is one line; a cell holding several is data.
-        if value.contains('\n') {
-            return 0;
-        }
         // Repeated values are what a data row looks like, not a header.
         if !seen.insert(fold(value)) {
             return 0;
@@ -141,7 +137,10 @@ pub fn resolve_header_rows(table: &Table, declared: usize) -> usize {
     // Text above text, with no value repeated: only the shape of the row is
     // left to go on. Short single-line entries read as labels, and the
     // alternative is the empty header row every such table renders today.
-    let labelled = head.iter().take(width).all(|v| v.chars().count() <= MAX_LABEL);
+    let labelled = head
+        .iter()
+        .take(width)
+        .all(|v| v.lines().map(|l| l.chars().count()).max().unwrap_or(0) <= MAX_LABEL);
     usize::from(labelled)
 }
 
@@ -267,6 +266,15 @@ mod tests {
         assert_eq!(
             detect(&[&["36", "12", "aka"], &["173", "57", "aka"], &["306", "220", "aka"]]),
             0
+        );
+    }
+
+    #[test]
+    fn a_label_with_a_line_break_is_still_a_label() {
+        assert_eq!(detect(&[&["Name\n(optional)", "qty"], &["a", "1"], &["b", "2"]]), 1);
+        assert_eq!(
+            detect(&[&["When\n(UTC)", "ok"], &["2026-03-15", "TRUE"], &["2026-03-16", "FALSE"]]),
+            1
         );
     }
 
