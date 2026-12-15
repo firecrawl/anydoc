@@ -10,6 +10,11 @@ use std::rc::Rc;
 /// A ZIP-based document package (OOXML, ODF, EPUB).
 pub struct Package<'a> {
     zip: zip::ZipArchive<Cursor<&'a [u8]>>,
+    /// Normalized entry name -> archive index. Some producers write entry
+    /// names with backslash separators or a `./` prefix; lookups use the
+    /// canonical OPC name, so the index normalizes both sides the same
+    /// way. A repeated name keeps the last entry, matching `by_name`.
+    index: HashMap<String, usize>,
     total_read: u64,
     /// Decompressed parts by normalized name: repeated references are served
     /// from the cache instead of re-decompressing and re-charging the
@@ -29,7 +34,13 @@ impl<'a> Package<'a> {
                 detail: format!("archive contains {} entries", zip.len()),
             });
         }
-        Ok(Package { zip, total_read: 0, cache: HashMap::new() })
+        let mut index = HashMap::with_capacity(zip.len());
+        for i in 0..zip.len() {
+            if let Some(Ok(name)) = zip.name_for_index(i) {
+                index.insert(normalize_entry_name(&name), i);
+            }
+        }
+        Ok(Package { zip, index, total_read: 0, cache: HashMap::new() })
     }
 
     /// Read a part's bytes. `Ok(None)` means the part is absent (a valid
@@ -42,9 +53,11 @@ impl<'a> Package<'a> {
         if let Some(bytes) = self.cache.get(name) {
             return Ok(Some(Rc::clone(bytes)));
         }
-        let mut file = match self.zip.by_name(name) {
+        let Some(&entry) = self.index.get(&normalize_entry_name(name)) else {
+            return Ok(None);
+        };
+        let mut file = match self.zip.by_index(entry) {
             Ok(f) => f,
-            Err(zip::result::ZipError::FileNotFound) => return Ok(None),
             Err(e) => {
                 return Err(ConvertError::Malformed {
                     part: Some(name.to_string()),
@@ -92,7 +105,7 @@ impl<'a> Package<'a> {
     /// Read a part that must exist for any meaningful output.
     /// True when a part exists, without reading (or budget-charging) it.
     pub fn has_part(&self, name: &str) -> bool {
-        self.zip.index_for_name(name.trim_start_matches('/')).is_some()
+        self.index.contains_key(&normalize_entry_name(name))
     }
 
     pub fn required_part(&mut self, name: &str) -> Result<Rc<[u8]>, ConvertError> {
@@ -136,6 +149,18 @@ impl<'a> Package<'a> {
         let bytes = self.required_part(name)?;
         parse_xml(&bytes)
     }
+}
+
+/// Canonical form of an archive entry name for lookup: backslash
+/// separators become slashes, and empty or `.` segments (a leading `/`,
+/// a `./` prefix, doubled separators) drop out. `..` segments stay: they
+/// are literal entry names, not traversal to resolve.
+fn normalize_entry_name(name: &str) -> String {
+    name.replace('\\', "/")
+        .split('/')
+        .filter(|segment| !segment.is_empty() && *segment != ".")
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// A zip-open failure on OOXML input may actually be an OLE compound file:
@@ -197,6 +222,29 @@ mod tests {
             matches!(err, ConvertError::ResourceLimit { limit: "max_total_bytes", .. }),
             "expected max_total_bytes, got: {err}"
         );
+    }
+
+    #[test]
+    fn backslash_and_dot_prefixed_entry_names_resolve() {
+        // Some Windows-side producers write entry names with backslash
+        // separators (or a `./` prefix); the parts are all there, so
+        // lookup by the canonical OPC name must still find them.
+        let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, body) in [
+            (r"word\document.xml", b"<doc/>".as_slice()),
+            ("./word/styles.xml", b"<styles/>".as_slice()),
+        ] {
+            w.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            w.write_all(body).unwrap();
+        }
+        let data = w.finish().unwrap().into_inner();
+        let mut pkg = Package::open(&data).unwrap();
+        assert!(pkg.has_part("word/document.xml"));
+        assert_eq!(pkg.part("word/document.xml").unwrap().unwrap().as_ref(), b"<doc/>");
+        assert!(pkg.has_part("word/styles.xml"));
+        assert_eq!(pkg.part("word/styles.xml").unwrap().unwrap().as_ref(), b"<styles/>");
+        assert!(!pkg.has_part("word/missing.xml"));
+        assert!(pkg.part("word/missing.xml").unwrap().is_none());
     }
 
     #[test]
