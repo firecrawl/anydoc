@@ -157,6 +157,22 @@ fn docx_ole_payload_wins_over_its_preview_image() {
     assert_eq!(ole.bytes, b"DOCX-OLE-PAYLOAD".repeat(4));
 }
 
+#[test]
+fn docx_mathtype_recovers_latex_and_retains_only_unresolved_assets() {
+    let path = fixture_root().join("docx").join("handmade-mathtype.docx");
+    let bytes = std::fs::read(&path).unwrap();
+    let doc = anydoc::to_document(&bytes, anydoc::Format::Docx).unwrap();
+    let retained: Vec<(&str, &str)> =
+        doc.assets.iter().map(|a| (a.origin_part.as_str(), a.media_type.as_str())).collect();
+    assert_eq!(
+        retained,
+        vec![
+            ("word/media/plain.wmf", "image/wmf"),
+            ("word/embeddings/oleObject4.bin", "application/vnd.ms-ole-object"),
+        ]
+    );
+}
+
 /// Repeated references to one part must neither re-decompress against the
 /// archive budget nor duplicate the retained asset (S12).
 #[test]

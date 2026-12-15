@@ -8,7 +8,6 @@ mod omml;
 mod tex;
 
 pub use mathml::{mathml_is_display, mathml_to_tex};
-#[allow(unused_imports)]
 pub use mtef::{mtef_to_tex, ole_mathtype_to_tex};
 pub use omml::{omath_para_to_tex, omath_to_tex};
 
@@ -27,7 +26,6 @@ pub struct DecodedMath {
 /// Extract and convert an embedded MathType equation (MTEF 5 or MathML2) from
 /// a WMF or EMF metafile. Non-metafiles and plain graphics return `Ok(None)`.
 /// Fatal XML or resource-limit errors always propagate.
-#[allow(dead_code)]
 pub fn metafile_to_tex(bytes: &[u8]) -> Result<Option<DecodedMath>, ConvertError> {
     let payloads = metafile::extract_payloads(bytes);
     if payloads.is_empty() {
@@ -35,7 +33,7 @@ pub fn metafile_to_tex(bytes: &[u8]) -> Result<Option<DecodedMath>, ConvertError
     }
     for payload in &payloads {
         if let metafile::MetafilePayload::Mtef(raw) = payload
-            && let Some(decoded) = mtef::mtef_to_tex(raw)?
+            && let Some(decoded) = mtef_to_tex(raw)?
         {
             return Ok(Some(decoded));
         }

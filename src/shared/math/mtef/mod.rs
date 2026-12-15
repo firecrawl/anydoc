@@ -64,7 +64,6 @@ const FN_TEXT_FE: i32 = 12;
 /// Returns `Ok(None)` if the input is not MTEF version 5, is truncated/corrupt,
 /// contains unsupported constructs, or produces empty LaTeX. Fatal safety-limit
 /// errors (`ConvertError::ResourceLimit`) always propagate.
-#[allow(dead_code)]
 pub fn mtef_to_tex(bytes: &[u8]) -> Result<Option<DecodedMath>, ConvertError> {
     let Some(doc) = parse_mtef5(bytes)? else {
         return Ok(None);
@@ -85,7 +84,6 @@ pub fn mtef_to_tex(bytes: &[u8]) -> Result<Option<DecodedMath>, ConvertError> {
 /// Non-CFB bytes, missing equation streams, non-MTEF5 payloads (such as
 /// Equation Editor 3.x MTEF3), and malformed payloads return `Ok(None)`.
 /// Fatal safety-limit errors (`ConvertError::ResourceLimit`) always propagate.
-#[allow(dead_code)]
 pub fn ole_mathtype_to_tex(ole_bytes: &[u8]) -> Result<Option<DecodedMath>, ConvertError> {
     let Ok(mut ole) = cfb::CompoundFile::open(IoCursor::new(ole_bytes)) else {
         return Ok(None);
