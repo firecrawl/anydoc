@@ -53,8 +53,8 @@ pub enum Format {
     Ods,
     /// OpenDocument Presentation (`.odp`).
     Odp,
-    /// Delimiter-separated text (`.csv`). Carries no signature, so it has to
-    /// be named rather than detected.
+    /// Delimiter-separated text (`.csv`, `.tsv`). Carries no signature, so
+    /// it has to be named rather than detected.
     Csv,
 }
 
@@ -83,7 +83,7 @@ impl Format {
             "xlsx" | "xlsm" | "xlsb" | "xls" => Format::Excel,
             "ods" => Format::Ods,
             "odp" => Format::Odp,
-            "csv" => Format::Csv,
+            "csv" | "tsv" => Format::Csv,
             _ => return None,
         })
     }
@@ -142,4 +142,19 @@ fn resolve_format(bytes: &[u8], format: Option<Format>) -> Result<Format, Conver
     format.or_else(|| Format::from_bytes(bytes)).ok_or_else(|| {
         ConvertError::Unsupported("unrecognized file content: name the format explicitly".into())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tsv_extension_names_the_delimited_text_parser() {
+        // The CSV frontend sniffs tab delimiters, but TSV carries no
+        // signature, so the extension is the only way `to_markdown` can
+        // route a `.tsv` file to it.
+        assert_eq!(Format::from_extension("tsv"), Some(Format::Csv));
+        assert_eq!(Format::from_extension("TSV"), Some(Format::Csv));
+        assert_eq!(Format::from_path(Path::new("data.tsv")), Some(Format::Csv));
+    }
 }
