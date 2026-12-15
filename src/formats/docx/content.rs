@@ -7,14 +7,18 @@ use crate::model::{
     Block, Cell, GridBuilder, ImageSource, Inline, LinkTarget, Style, TableKind, inlines_are_empty,
 };
 use crate::package::Package;
+use crate::package::limits::MAX_EXPANSION_TEXT_BYTES;
 use crate::package::relationships::{RelTarget, Relationships, TargetMode, rel_target_bytes};
 use crate::package::xml::{Element, ns};
+use crate::shared::assets::{AssetSink, media_type_for};
 use crate::shared::blockstyle::{BlockStyle, StyledRun};
 use crate::shared::delta::rebase_emphasis;
 use crate::shared::fields::{FieldFrame, field_result};
 use crate::shared::header::resolve_header_rows;
 use crate::shared::list::{ListEntry, ListKey, flush_list};
-use crate::shared::math::{omath_para_to_tex, omath_to_tex};
+use crate::shared::math::{
+    DecodedMath, metafile_to_tex, ole_mathtype_to_tex, omath_para_to_tex, omath_to_tex,
+};
 use crate::shared::text::clean_text;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -35,7 +39,17 @@ const SUPPORTED_NS: &[&str] = &[
     ns::WPG,
 ];
 
-use crate::shared::assets::AssetSink;
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum MathProbeKind {
+    Ole,
+    Metafile,
+}
+
+#[derive(Default)]
+pub(super) struct MathCache {
+    entries: HashMap<(MathProbeKind, String), Option<DecodedMath>>,
+    emitted_bytes: u64,
+}
 
 pub(super) struct Ctx<'a, 'b> {
     pub pkg: &'b RefCell<Package<'a>>,
@@ -45,6 +59,7 @@ pub(super) struct Ctx<'a, 'b> {
     pub numbering: &'b Numbering,
     pub counters: &'b RefCell<Counters>,
     pub assets: &'b RefCell<AssetSink>,
+    pub math_cache: &'b RefCell<MathCache>,
 }
 
 impl<'a, 'b> Ctx<'a, 'b> {
@@ -59,6 +74,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
             numbering: self.numbering,
             counters: self.counters,
             assets: self.assets,
+            math_cache: self.math_cache,
         }
     }
 
@@ -67,6 +83,36 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// resource-limit errors always propagate.
     fn rel_part(&self, rel_id: &str) -> Result<Option<RelTarget>, ConvertError> {
         rel_target_bytes(self.pkg, &self.rels, &self.base_part, rel_id)
+    }
+
+    fn probe_math(
+        &self,
+        kind: MathProbeKind,
+        part: &str,
+        bytes: &[u8],
+    ) -> Result<Option<DecodedMath>, ConvertError> {
+        let key = (kind, part.to_string());
+        if let Some(cached) = self.math_cache.borrow().entries.get(&key) {
+            return Ok(cached.clone());
+        }
+        let decoded = match kind {
+            MathProbeKind::Ole => ole_mathtype_to_tex(bytes)?,
+            MathProbeKind::Metafile => metafile_to_tex(bytes)?,
+        };
+        self.math_cache.borrow_mut().entries.insert(key, decoded.clone());
+        Ok(decoded)
+    }
+
+    fn charge_math_tex(&self, bytes: usize) -> Result<(), ConvertError> {
+        let mut cache = self.math_cache.borrow_mut();
+        cache.emitted_bytes = cache.emitted_bytes.saturating_add(bytes as u64);
+        if cache.emitted_bytes > MAX_EXPANSION_TEXT_BYTES {
+            return Err(ConvertError::ResourceLimit {
+                limit: "max_expansion_text_bytes",
+                detail: format!("decoded math text exceeds {MAX_EXPANSION_TEXT_BYTES} bytes"),
+            });
+        }
+        Ok(())
     }
 
     fn add_asset(
@@ -124,7 +170,7 @@ impl Runs {
 /// A paragraph's content in source order: inline runs interleaved with
 /// block attachments (text boxes, charts) at their anchor positions.
 pub(super) enum Piece {
-    Inlines(Vec<Inline>),
+    Inlines { inlines: Vec<Inline>, display_math: Vec<bool> },
     Blocks(Vec<Block>),
 }
 
@@ -182,14 +228,22 @@ fn emit_paragraph(kind: ParaKind, pieces: Vec<Piece>, blocks: &mut Vec<Block>, r
     match kind {
         ParaKind::ListItem { ilvl, key, number, label } => {
             runs.styled.flush(blocks);
-            let item = pieces_into_blocks(pieces);
+            let item = pieces_into_blocks(pieces, false);
             runs.list.push(ListEntry { level: ilvl, key, number, label, blocks: item });
         }
         ParaKind::Styled(style) => {
             flush_list(blocks, &mut runs.list);
             for piece in pieces {
                 match piece {
-                    Piece::Inlines(inlines) => runs.styled.push(style, inlines, blocks),
+                    Piece::Inlines { inlines, display_math } => {
+                        if style == BlockStyle::Quote && display_math.iter().any(|&d| d) {
+                            let mut inner = Vec::new();
+                            emit_math_piece(inlines, &display_math, &mut inner);
+                            runs.styled.push_quote_blocks(inner, blocks);
+                        } else {
+                            runs.styled.push(style, inlines, blocks);
+                        }
+                    }
                     Piece::Blocks(attachments) => {
                         runs.styled.flush(blocks);
                         blocks.extend(attachments);
@@ -203,7 +257,7 @@ fn emit_paragraph(kind: ParaKind, pieces: Vec<Piece>, blocks: &mut Vec<Block>, r
             let mut emitted_heading = false;
             for piece in pieces {
                 match piece {
-                    Piece::Inlines(mut content) if !inlines_are_empty(&content) => {
+                    Piece::Inlines { inlines: mut content, .. } if !inlines_are_empty(&content) => {
                         rebase_emphasis(&mut content, base);
                         if !emitted_heading {
                             if let Some(label) = label.take() {
@@ -218,14 +272,14 @@ fn emit_paragraph(kind: ParaKind, pieces: Vec<Piece>, blocks: &mut Vec<Block>, r
                             blocks.push(Block::Paragraph(content));
                         }
                     }
-                    Piece::Inlines(_) => {}
+                    Piece::Inlines { .. } => {}
                     Piece::Blocks(attachments) => blocks.extend(attachments),
                 }
             }
         }
         ParaKind::Plain => {
             runs.flush(blocks);
-            blocks.extend(pieces_into_blocks(pieces));
+            blocks.extend(pieces_into_blocks(pieces, true));
         }
     }
 }
@@ -351,20 +405,46 @@ struct InlineWalker<'a, 'b, 'e> {
     base: Style,
     pieces: Vec<Piece>,
     current: Vec<Inline>,
+    current_display_math: Vec<bool>,
     fields: Vec<FieldFrame>,
 }
 
 impl<'a, 'b, 'e> InlineWalker<'a, 'b, 'e> {
     fn new(ctx: &'e Ctx<'a, 'b>, base: Style) -> Self {
-        InlineWalker { ctx, base, pieces: Vec::new(), current: Vec::new(), fields: Vec::new() }
+        InlineWalker {
+            ctx,
+            base,
+            pieces: Vec::new(),
+            current: Vec::new(),
+            current_display_math: Vec::new(),
+            fields: Vec::new(),
+        }
     }
 
     fn push(&mut self, inline: Inline) {
         match self.fields.last_mut() {
             Some(f) if f.in_result => f.inlines.push(inline),
             Some(_) => {}
-            None => self.current.push(inline),
+            None => {
+                if matches!(inline, Inline::Math(_)) {
+                    self.current_display_math.push(false);
+                }
+                self.current.push(inline);
+            }
         }
+    }
+
+    fn push_math(&mut self, eq: DecodedMath) -> Result<(), ConvertError> {
+        self.ctx.charge_math_tex(eq.tex.len())?;
+        match self.fields.last_mut() {
+            Some(f) if f.in_result => f.inlines.push(Inline::Math(eq.tex)),
+            Some(_) => {}
+            None => {
+                self.current_display_math.push(eq.display);
+                self.current.push(Inline::Math(eq.tex));
+            }
+        }
+        Ok(())
     }
 
     /// Attach block content at the current position in run order.
@@ -373,7 +453,10 @@ impl<'a, 'b, 'e> InlineWalker<'a, 'b, 'e> {
             return;
         }
         if !self.current.is_empty() {
-            self.pieces.push(Piece::Inlines(std::mem::take(&mut self.current)));
+            self.pieces.push(Piece::Inlines {
+                inlines: std::mem::take(&mut self.current),
+                display_math: std::mem::take(&mut self.current_display_math),
+            });
         }
         self.pieces.push(Piece::Blocks(blocks));
     }
@@ -408,17 +491,41 @@ impl<'a, 'b, 'e> InlineWalker<'a, 'b, 'e> {
                     let target = self.hyperlink_link_target(child);
                     let mut inner = InlineWalker::new(self.ctx, self.base);
                     inner.walk(child)?;
-                    let (content, attachments) = split_pieces(inner.finish());
+                    let inner_pieces = inner.finish();
                     if let Some(target) = target {
+                        let (content, attachments) = split_pieces(inner_pieces);
                         // An empty label still keeps a resolved target: the
                         // renderer shows the URL as the link text.
                         self.push(Inline::Link { content, target });
+                        self.push_blocks(attachments);
                     } else {
-                        for inline in content {
-                            self.push(inline);
+                        for piece in inner_pieces {
+                            match piece {
+                                Piece::Inlines { inlines, display_math } => {
+                                    let mut flags = display_math.into_iter();
+                                    for inline in inlines {
+                                        match inline {
+                                            Inline::Math(tex) => {
+                                                let display = flags.next().unwrap_or(false);
+                                                match self.fields.last_mut() {
+                                                    Some(f) if f.in_result => {
+                                                        f.inlines.push(Inline::Math(tex));
+                                                    }
+                                                    Some(_) => {}
+                                                    None => {
+                                                        self.current_display_math.push(display);
+                                                        self.current.push(Inline::Math(tex));
+                                                    }
+                                                }
+                                            }
+                                            other => self.push(other),
+                                        }
+                                    }
+                                }
+                                Piece::Blocks(attachments) => self.push_blocks(attachments),
+                            }
                         }
                     }
-                    self.push_blocks(attachments);
                 }
                 "fldSimple" => {
                     let instr = child.attr(ns::W, "instr").unwrap_or("").to_string();
@@ -584,62 +691,86 @@ impl<'a, 'b, 'e> InlineWalker<'a, 'b, 'e> {
         // carries a VML preview image next to the o:OLEObject, and the
         // object's identity and payload must win over its preview.
         if let Some(ole) = elem.first_descendant(ns::O_VML, "OLEObject") {
-            let prog_id = ole.attr(ns::O_VML, "ProgID").unwrap_or("object").to_string();
-            let alt = if descr.trim().is_empty() {
-                format!("Embedded object: {prog_id}")
-            } else {
-                descr.clone()
-            };
-            let source = match ole.attr_qualified(ns::R, "id") {
-                Some(rel_id) => match self.ctx.rel_part(rel_id)? {
-                    Some((part, bytes)) => Some(ImageSource::Asset(self.ctx.add_asset(
-                        "application/vnd.ms-ole-object".into(),
-                        part,
-                        &bytes,
-                    )?)),
-                    None => None,
-                },
+            let prog_id = ole.attr(ns::O_VML, "ProgID");
+            let ole_target = match ole.attr_qualified(ns::R, "id") {
+                Some(rel_id) => self.ctx.rel_part(rel_id)?,
                 None => None,
             };
-            self.push(Inline::Image { alt, source: source.unwrap_or(ImageSource::Unavailable) });
+            if let Some(eq) = self.ole_math(elem, prog_id, ole_target.as_ref())? {
+                self.push_math(eq)?;
+                return Ok(());
+            }
+            let prog_label = prog_id.unwrap_or("object");
+            let alt = if descr.trim().is_empty() {
+                format!("Embedded object: {prog_label}")
+            } else {
+                descr
+            };
+            let source = match ole_target {
+                Some((part, bytes)) => ImageSource::Asset(self.ctx.add_asset(
+                    "application/vnd.ms-ole-object".into(),
+                    part,
+                    &bytes,
+                )?),
+                None => ImageSource::Unavailable,
+            };
+            self.push(Inline::Image { alt, source });
             return Ok(());
         }
 
-        // Bitmap images: DrawingML blip or VML imagedata.
-        let image_rel = elem
-            .first_descendant(ns::A, "blip")
-            .and_then(|b| {
-                b.attr_qualified(ns::R, "embed").or_else(|| b.attr_qualified(ns::R, "link"))
-            })
-            .or_else(|| {
-                elem.first_descendant(ns::VML, "imagedata")
-                    .and_then(|i| i.attr_qualified(ns::R, "id"))
-            });
-        if let Some(rel_id) = image_rel {
-            // External-mode targets (`r:link`) become external image
-            // sources; embedded targets are retained as assets.
-            let source = crate::shared::assets::rel_image_source(
-                self.ctx.pkg,
-                &self.ctx.rels,
-                &self.ctx.base_part,
-                self.ctx.assets,
-                rel_id,
-            )?;
-            match source {
-                Some(source) => self.push(Inline::Image { alt: descr, source }),
-                None => {
-                    if !descr.trim().is_empty() {
-                        self.push(Inline::Image { alt: descr, source: ImageSource::Unavailable });
+        if let Some(rel_id) = drawing_image_rel(elem)
+            && let Some(rel) = self.ctx.rels.get(rel_id)
+        {
+            match rel.mode {
+                TargetMode::External if !rel.target.is_empty() => {
+                    self.push(Inline::Image {
+                        alt: descr,
+                        source: ImageSource::External(rel.target.clone()),
+                    });
+                    return Ok(());
+                }
+                TargetMode::External => {}
+                TargetMode::Internal => {
+                    if let Some((part, bytes)) = self.ctx.rel_part(rel_id)? {
+                        if let Some(eq) =
+                            self.ctx.probe_math(MathProbeKind::Metafile, &part, &bytes)?
+                        {
+                            self.push_math(eq)?;
+                            return Ok(());
+                        }
+                        let id = self.ctx.add_asset(media_type_for(&part), part, &bytes)?;
+                        self.push(Inline::Image { alt: descr, source: ImageSource::Asset(id) });
+                        return Ok(());
                     }
                 }
             }
-            return Ok(());
         }
 
         if !descr.trim().is_empty() {
             self.push(Inline::Image { alt: descr, source: ImageSource::Unavailable });
         }
         Ok(())
+    }
+
+    fn ole_math(
+        &self,
+        elem: &Element,
+        prog_id: Option<&str>,
+        ole_target: Option<&RelTarget>,
+    ) -> Result<Option<DecodedMath>, ConvertError> {
+        if let Some((part, bytes)) = ole_target
+            && let Some(eq) = self.ctx.probe_math(MathProbeKind::Ole, part, bytes)?
+        {
+            return Ok(Some(eq));
+        }
+        if let Some(preview_id) = drawing_image_rel(elem)
+            && let Some(target) = self.ctx.rels.internal_target(preview_id)
+            && should_probe_preview(prog_id, ole_target.is_some(), target)
+            && let Some((part, preview_bytes)) = self.ctx.rel_part(preview_id)?
+        {
+            return self.ctx.probe_math(MathProbeKind::Metafile, &part, &preview_bytes);
+        }
+        Ok(None)
     }
 
     /// Textual extraction of a chart part via `shared::drawingml`.
@@ -685,7 +816,10 @@ impl<'a, 'b, 'e> InlineWalker<'a, 'b, 'e> {
             }
         }
         if !self.current.is_empty() {
-            self.pieces.push(Piece::Inlines(self.current));
+            self.pieces.push(Piece::Inlines {
+                inlines: self.current,
+                display_math: self.current_display_math,
+            });
         }
         self.pieces
     }
@@ -696,24 +830,107 @@ fn split_pieces(pieces: Vec<Piece>) -> (Vec<Inline>, Vec<Block>) {
     let mut blocks = Vec::new();
     for piece in pieces {
         match piece {
-            Piece::Inlines(mut i) => inlines.append(&mut i),
+            Piece::Inlines { inlines: mut i, .. } => inlines.append(&mut i),
             Piece::Blocks(b) => blocks.extend(b),
         }
     }
     (inlines, blocks)
 }
 
-fn pieces_into_blocks(pieces: Vec<Piece>) -> Vec<Block> {
+fn drawing_image_rel(elem: &Element) -> Option<&str> {
+    elem.first_descendant(ns::A, "blip")
+        .and_then(|b| b.attr_qualified(ns::R, "embed").or_else(|| b.attr_qualified(ns::R, "link")))
+        .or_else(|| {
+            elem.first_descendant(ns::VML, "imagedata").and_then(|i| i.attr_qualified(ns::R, "id"))
+        })
+}
+
+fn should_probe_preview(prog_id: Option<&str>, has_ole_payload: bool, target: &str) -> bool {
+    match prog_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(id) => id.as_bytes().get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"equation")),
+        None => {
+            !has_ole_payload
+                && target.rsplit_once('.').is_some_and(|(_, ext)| {
+                    ext.eq_ignore_ascii_case("wmf") || ext.eq_ignore_ascii_case("emf")
+                })
+        }
+    }
+}
+
+fn pieces_into_blocks(pieces: Vec<Piece>, allow_display_math: bool) -> Vec<Block> {
     let mut blocks = Vec::new();
     for piece in pieces {
         match piece {
             // Visually empty inlines still become a paragraph: a
             // bookmark-only one carries the anchor link resolution binds to.
-            Piece::Inlines(inlines) => blocks.push(Block::Paragraph(inlines)),
+            Piece::Inlines { inlines, display_math } => {
+                if allow_display_math && display_math.iter().any(|&d| d) {
+                    emit_math_piece(inlines, &display_math, &mut blocks);
+                } else {
+                    blocks.push(Block::Paragraph(inlines));
+                }
+            }
             Piece::Blocks(attachments) => blocks.extend(attachments),
         }
     }
     blocks
+}
+
+fn emit_math_piece(inlines: Vec<Inline>, display_math: &[bool], blocks: &mut Vec<Block>) {
+    let math_only = inlines.iter().all(|i| match i {
+        Inline::Math(_) | Inline::LineBreak => true,
+        Inline::Text { text, .. } => text.trim().is_empty(),
+        _ => false,
+    });
+    if !math_only {
+        blocks.push(Block::Paragraph(inlines));
+        return;
+    }
+
+    let mut flags = display_math.iter().copied();
+    let mut line: Vec<(Inline, Option<bool>)> = Vec::new();
+    let flush_line = |line: &mut Vec<(Inline, Option<bool>)>, blocks: &mut Vec<Block>| {
+        let mut saw_math = false;
+        let mut all_display = true;
+        for (_, disp) in line.iter() {
+            if let Some(d) = disp {
+                saw_math = true;
+                all_display &= *d;
+            }
+        }
+        if !saw_math {
+            line.clear();
+            return;
+        }
+        if all_display {
+            for (inline, _) in line.drain(..) {
+                if let Inline::Math(tex) = inline {
+                    blocks.push(Block::Math(tex));
+                }
+            }
+        } else {
+            let kept: Vec<Inline> = line
+                .drain(..)
+                .map(|(inline, _)| inline)
+                .filter(|i| !matches!(i, Inline::Text { text, .. } if text.trim().is_empty()))
+                .collect();
+            if !kept.is_empty() {
+                blocks.push(Block::Paragraph(kept));
+            }
+        }
+    };
+
+    for inline in inlines {
+        match inline {
+            Inline::LineBreak => flush_line(&mut line, blocks),
+            Inline::Math(_) => {
+                let disp = flags.next().unwrap_or(false);
+                line.push((inline, Some(disp)));
+            }
+            other => line.push((other, None)),
+        }
+    }
+    flush_line(&mut line, blocks);
 }
 
 /// Find text-box content (`w:txbxContent`) in a drawing or VML pict, skipping
@@ -889,7 +1106,7 @@ mod tests {
     use crate::model::MarkerKind;
 
     fn text(value: &str) -> Piece {
-        Piece::Inlines(vec![Inline::plain(value)])
+        Piece::Inlines { inlines: vec![Inline::plain(value)], display_math: Vec::new() }
     }
 
     fn assert_text(block: &Block, expected: &str) {
@@ -944,7 +1161,10 @@ mod tests {
         let mut blocks = Vec::new();
         emit_paragraph(
             ParaKind::Plain,
-            vec![Piece::Inlines(vec![Inline::Anchor("mark".into())])],
+            vec![Piece::Inlines {
+                inlines: vec![Inline::Anchor("mark".into())],
+                display_math: Vec::new(),
+            }],
             &mut blocks,
             &mut Runs::default(),
         );
@@ -993,5 +1213,74 @@ mod tests {
         };
         assert_eq!(before, "before");
         assert_eq!(after, "after");
+    }
+
+    #[test]
+    fn math_cache_reuses_probe_results_across_parts_and_enforces_text_budget() {
+        let mut cache = MathCache::default();
+        let part = "word/media/diagram.emf";
+        let miss_key = (MathProbeKind::Metafile, part.to_string());
+        cache.entries.insert(miss_key.clone(), None);
+
+        let mut buf = Vec::new();
+        {
+            let mut w = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let opts = zip::write::SimpleFileOptions::default();
+            w.start_file("word/document.xml", opts).unwrap();
+            std::io::Write::write_all(&mut w, b"<w:document/>").unwrap();
+            w.finish().unwrap();
+        }
+        let pkg = RefCell::new(Package::open(&buf).unwrap());
+        let styles = Styles::parse_opt(None);
+        let numbering = Numbering::default();
+        let counters = RefCell::new(Counters::default());
+        let assets = RefCell::new(AssetSink::new());
+        let math_cache = RefCell::new(cache);
+        let ctx = Ctx {
+            pkg: &pkg,
+            rels: Relationships::default(),
+            base_part: "word/document.xml".into(),
+            styles: &styles,
+            numbering: &numbering,
+            counters: &counters,
+            assets: &assets,
+            math_cache: &math_cache,
+        };
+        let note_ctx = ctx.for_part(Relationships::default(), "word/footnotes.xml".into());
+
+        let mtef_mathml = br#"<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi></math>"#;
+        let mut emf = vec![0u8; 88];
+        emf[0..4].copy_from_slice(&1u32.to_le_bytes());
+        emf[4..8].copy_from_slice(&88u32.to_le_bytes());
+        emf[40..44].copy_from_slice(&0x464D_4520u32.to_le_bytes());
+        let mut comment = Vec::new();
+        comment.extend_from_slice(b"AppsMFCC");
+        comment.extend_from_slice(&1u16.to_le_bytes());
+        comment.extend_from_slice(&(mtef_mathml.len() as u32).to_le_bytes());
+        comment.extend_from_slice(&(mtef_mathml.len() as u32).to_le_bytes());
+        comment.extend_from_slice(b"Sig\0");
+        comment.extend_from_slice(mtef_mathml);
+        let pad = (4 - (comment.len() % 4)) % 4;
+        emf.extend_from_slice(&0x46u32.to_le_bytes());
+        emf.extend_from_slice(&((12 + comment.len() + pad) as u32).to_le_bytes());
+        emf.extend_from_slice(&(comment.len() as u32).to_le_bytes());
+        emf.extend_from_slice(&comment);
+        emf.resize(emf.len() + pad, 0);
+        emf.extend_from_slice(&0x0Eu32.to_le_bytes());
+        emf.extend_from_slice(&20u32.to_le_bytes());
+        emf.extend_from_slice(&[0u8; 12]);
+        assert_eq!(note_ctx.probe_math(MathProbeKind::Metafile, part, &emf).unwrap(), None);
+        assert_eq!(
+            note_ctx.probe_math(MathProbeKind::Metafile, "word/media/other.emf", &emf).unwrap(),
+            Some(DecodedMath { tex: "x".into(), display: false })
+        );
+
+        let chunk = (MAX_EXPANSION_TEXT_BYTES / 2) as usize;
+        assert!(ctx.charge_math_tex(chunk).is_ok());
+        assert!(note_ctx.charge_math_tex(chunk).is_ok());
+        assert!(matches!(
+            ctx.charge_math_tex(1),
+            Err(ConvertError::ResourceLimit { limit: "max_expansion_text_bytes", .. })
+        ));
     }
 }

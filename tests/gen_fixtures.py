@@ -78,8 +78,8 @@ def anchor_local_paths(path):
         path.write_bytes(anchored)
 
 
-def write_cfb(path, streams):
-    """Minimal CFB v3 writer (512-byte sectors) for handmade OLE2 fixtures.
+def build_cfb(streams):
+    """Minimal CFB v3 builder (512-byte sectors) for handmade OLE2 fixtures.
 
     Streams are padded to the 4096-byte mini-stream cutoff so everything
     lives in regular FAT sectors; no mini-FAT is written. `streams` is a
@@ -151,8 +151,12 @@ def write_cfb(path, streams):
                             ENDOFCHAIN, 0, ENDOFCHAIN)
               + struct.pack("<I", 0)
               + struct.pack("<109I", *difat))
+    return header + b"".join(sectors)
+
+
+def write_cfb(path, streams):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(header + b"".join(sectors))
+    path.write_bytes(build_cfb(streams))
 
 
 def write_zip(path, entries, mimetype_first=None):
@@ -918,6 +922,155 @@ def math_docx():
         ("_rels/.rels", ROOT_RELS),
         ("word/document.xml", document),
         ("word/styles.xml", styles),
+    ])
+
+
+def mathtype_docx():
+    def mtef_char(typeface, ch):
+        return struct.pack("<BBBH", 2, 0, typeface + 128, ord(ch))
+
+    def mtef_line(items):
+        return b"\x01\x00" + b"".join(items) + b"\x00"
+
+    def mtef_tmpl(selector, variation, slots):
+        return struct.pack("<BBBBB", 3, 0, selector, variation, 0) + b"".join(slots) + b"\x00"
+
+    def mtef5(display, body):
+        return bytes([5, 1, 0, 6, 8]) + b"DSMT6\x00" + bytes([0 if display else 1]) + body + b"\x00"
+
+    def ole_eqn(payload):
+        hdr = struct.pack("<HIHIIIII", 28, 0x00020000, 0, len(payload), 0, 0, 0, 0)
+        assert len(hdr) == 28
+        return build_cfb([("Equation Native", hdr + payload)])
+
+    def apps_mfcc(payload):
+        return (b"AppsMFCC" + struct.pack("<HII", 1, len(payload), len(payload))
+                + b"Design Science, Inc.\x00" + payload)
+
+    def build_wmf(comment=None):
+        aldus = struct.pack("<I", 0x9AC6CDD7) + b"\x00" * 18
+        header = struct.pack("<HHH", 1, 9, 0x0300) + b"\x00" * 12
+        body = b""
+        if comment is not None:
+            pad = len(comment) % 2
+            words = (10 + len(comment) + pad) // 2
+            body = (struct.pack("<IHHH", words, 0x0626, 0x000F, len(comment))
+                    + comment + (b"\x00" * pad))
+        eof = struct.pack("<IH", 3, 0)
+        return aldus + header + body + eof
+
+    def build_emf(comment=None):
+        header = bytearray(88)
+        struct.pack_into("<II", header, 0, 1, 88)
+        struct.pack_into("<I", header, 40, 0x464D4520)
+        body = b""
+        if comment is not None:
+            pad = (4 - (len(comment) % 4)) % 4
+            rsize = 12 + len(comment) + pad
+            body = struct.pack("<III", 0x46, rsize, len(comment)) + comment + (b"\x00" * pad)
+        eof = struct.pack("<II", 0x0E, 20) + b"\x00" * 12
+        return bytes(header) + body + eof
+
+    null_line = b"\x01\x01"
+    sup_two = mtef_tmpl(28, 0, [null_line, mtef_line([mtef_char(8, "2")])])
+
+    inline_emc2 = mtef5(False, mtef_line([
+        mtef_char(3, "E"), mtef_char(6, "="), mtef_char(3, "m"), mtef_char(3, "c"), sup_two,
+    ]))
+
+    sub_i = mtef_tmpl(27, 0, [mtef_line([mtef_char(3, "i")]), null_line])
+    frac_xi_n = mtef_tmpl(11, 0, [
+        mtef_line([mtef_char(3, "x"), sub_i]),
+        mtef_line([mtef_char(3, "n")]),
+    ])
+    display_sum = mtef5(True, mtef_line([
+        mtef_tmpl(16, 0x70, [
+            mtef_line([frac_xi_n]),
+            mtef_line([mtef_char(3, "i"), mtef_char(6, "="), mtef_char(8, "1")]),
+            mtef_line([mtef_char(3, "n")]),
+        ]),
+    ]))
+
+    preview_pyth = mtef5(False, mtef_line([
+        mtef_char(3, "a"), sup_two, mtef_char(6, "+"),
+        mtef_char(3, "b"), sup_two, mtef_char(6, "="),
+        mtef_char(3, "c"), sup_two,
+    ]))
+
+    mathml_display = (
+        b'<?xml version="1.0"?>'
+        b'<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">'
+        b'<mrow><msubsup><mo>&#x222B;</mo><mn>0</mn><mn>1</mn></msubsup>'
+        b'<msup><mi>x</mi><mn>2</mn></msup><mi>d</mi><mi>x</mi><mo>=</mo>'
+        b'<mfrac><mn>1</mn><mn>3</mn></mfrac></mrow></math>'
+    )
+
+    plain_wmf = build_wmf()
+
+    mtef3_ole = ole_eqn(bytes([3, 1, 1, 3, 0, 1, 0, 0]))
+
+    V = 'xmlns:v="urn:schemas-microsoft-com:vml"'
+    O = 'xmlns:o="urn:schemas-microsoft-com:office:office"'
+    WP = 'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"'
+    A = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+    PIC = 'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"'
+
+    def ole_obj(shape_id, prog_id, ole_rid, preview_rid):
+        return (f'<w:object><v:shape id="{shape_id}" style="width:48pt;height:18pt">'
+                f'<v:imagedata r:id="{preview_rid}"/></v:shape>'
+                f'<o:OLEObject Type="Embed" ProgID="{prog_id}" ShapeID="{shape_id}" r:id="{ole_rid}"/>'
+                '</w:object>')
+
+    def drawing_blip(docpr_id, name, descr, rel_id):
+        descr_attr = f' descr="{descr}"' if descr else ""
+        return (f'<w:drawing><wp:inline><wp:extent cx="100000" cy="100000"/>'
+                f'<wp:docPr id="{docpr_id}" name="{name}"{descr_attr}/>'
+                '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+                f'<pic:pic><pic:blipFill><a:blip r:embed="{rel_id}"/></pic:blipFill></pic:pic>'
+                '</a:graphicData></a:graphic></wp:inline></w:drawing>')
+
+    document = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document {W} {R} {V} {O} {WP} {A} {PIC}><w:body>
+<w:p><w:r><w:t xml:space="preserve">Energy obeys </w:t></w:r><w:r>{ole_obj("s1", "Equation.DSMT4", "rId1", "rId10")}</w:r><w:r><w:t xml:space="preserve"> in special relativity.</w:t></w:r></w:p>
+<w:p><w:r>{ole_obj("s2", "Equation.DSMT4", "rId2", "rId10")}</w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">Recovered from preview: </w:t></w:r><w:r>{ole_obj("s3", "Equation.DSMT4", "rId3", "rId11")}</w:r><w:r><w:t>.</w:t></w:r></w:p>
+<w:p><w:r>{drawing_blip(4, "MathML EMF", "", "rId12")}</w:r></w:p>
+<w:p><w:r>{drawing_blip(5, "Plain WMF", "plain diagram", "rId13")}</w:r></w:p>
+<w:p><w:r>{ole_obj("s6", "Equation.3", "rId4", "rId10")}</w:r></w:p>
+</w:body></w:document>"""
+
+    doc_rels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject" Target="embeddings/oleObject1.bin"/>
+<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject" Target="embeddings/oleObject2.bin"/>
+<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject" Target="embeddings/oleObject3.bin"/>
+<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject" Target="embeddings/oleObject4.bin"/>
+<Relationship Id="rId10" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/preview_plain.wmf"/>
+<Relationship Id="rId11" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/preview_eq.wmf"/>
+<Relationship Id="rId12" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/mathml_eq.emf"/>
+<Relationship Id="rId13" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/plain.wmf"/>
+</Relationships>"""
+    styles = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+              f'<w:styles {W}>'
+              '<w:docDefaults><w:rPrDefault><w:rPr/></w:rPrDefault></w:docDefaults></w:styles>')
+    ct = CONTENT_TYPES_BASE.format(extra=(
+        '<Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.oleObject"/>'
+        '<Default Extension="wmf" ContentType="image/x-wmf"/>'
+        '<Default Extension="emf" ContentType="image/x-emf"/>'))
+    write_zip(OUT / "docx" / "handmade-mathtype.docx", [
+        ("[Content_Types].xml", ct),
+        ("_rels/.rels", ROOT_RELS),
+        ("word/document.xml", document),
+        ("word/_rels/document.xml.rels", doc_rels),
+        ("word/styles.xml", styles),
+        ("word/embeddings/oleObject1.bin", ole_eqn(inline_emc2)),
+        ("word/embeddings/oleObject2.bin", ole_eqn(display_sum)),
+        ("word/embeddings/oleObject3.bin", b"CORRUPT-OLE-PAYLOAD"),
+        ("word/embeddings/oleObject4.bin", mtef3_ole),
+        ("word/media/preview_plain.wmf", plain_wmf),
+        ("word/media/preview_eq.wmf", build_wmf(apps_mfcc(preview_pyth))),
+        ("word/media/mathml_eq.emf", build_emf(apps_mfcc(mathml_display))),
+        ("word/media/plain.wmf", plain_wmf),
     ])
 
 
@@ -2290,6 +2443,7 @@ def main():
     features_epub()
     bin_rtf()
     math_docx()
+    mathtype_docx()
     math_pptx()
     ocr_pdfs()
     math_odt()
