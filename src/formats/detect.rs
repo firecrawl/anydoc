@@ -75,9 +75,14 @@ fn detect_zip(bytes: &[u8]) -> Option<Format> {
     let mut pkg = Package::open(bytes).ok()?;
 
     // ODF and EPUB designate the `mimetype` part as the package identity.
-    if let Ok(Some(mime)) = pkg.optional_part("mimetype") {
-        let mime = std::str::from_utf8(&mime).ok()?.trim();
-        return mimetype_format(mime);
+    // An unrecognized or unreadable one does not veto the identities below:
+    // a stray `mimetype` in an OPC package, or a corrupt one in an ODF
+    // package whose manifest is intact, still leaves a designated name.
+    if let Ok(Some(mime)) = pkg.optional_part("mimetype")
+        && let Ok(mime) = std::str::from_utf8(&mime)
+        && let Some(format) = mimetype_format(mime.trim())
+    {
+        return Some(format);
     }
 
     // OPC: the package-level officeDocument relationship designates the
@@ -268,6 +273,25 @@ mod tests {
             assert_eq!(from_bytes(&zip_of(&[("mimetype", mime.as_bytes())])), Some(format));
         }
         assert_eq!(from_bytes(&zip_of(&[("mimetype", b"application/zip")])), None);
+    }
+
+    #[test]
+    fn unrecognized_mimetype_defers_to_the_other_identities() {
+        // A stray or corrupt `mimetype` part must not veto the package's
+        // other designated identities: the OPC main part and the ODF
+        // manifest still name the format.
+        let pkg =
+            zip_of(&[("mimetype", b"application/zip"), ("word/document.xml", b"<document/>")]);
+        assert_eq!(from_bytes(&pkg), Some(Format::Docx));
+
+        let manifest = br#"<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0">
+            <manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/>
+        </manifest:manifest>"#;
+        let pkg = zip_of(&[
+            ("mimetype", b"\xef\xbb\xbfapplication/vnd.oasis.opendocument.text"),
+            ("META-INF/manifest.xml", manifest),
+        ]);
+        assert_eq!(from_bytes(&pkg), Some(Format::Ods));
     }
 
     #[test]
