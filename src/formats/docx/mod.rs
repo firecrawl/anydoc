@@ -854,4 +854,62 @@ mod tests {
         assert_eq!(doc.assets.len(), 1);
         assert_eq!(doc.assets[0].origin_part, "word/media/shared.emf");
     }
+
+    #[test]
+    fn quote_styled_display_mathtype_stays_block_math_inside_blockquote() {
+        let display_ole = ole_equation(&mtef5_emc2(true));
+        let styles = r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+            <w:style w:type="paragraph" w:styleId="Quote">
+                <w:name w:val="Quote"/>
+            </w:style>
+            <w:style w:type="paragraph" w:styleId="Code">
+                <w:name w:val="Source Code"/>
+            </w:style>
+        </w:styles>"#;
+        let document = format!(
+            r#"<w:document {MATH_NS}><w:body>
+            <w:p><w:pPr><w:pStyle w:val="Quote"/></w:pPr>
+                <w:r><w:t>Intro</w:t></w:r>
+            </w:p>
+            <w:p><w:pPr><w:pStyle w:val="Quote"/></w:pPr>
+                <w:r><w:object><o:OLEObject Type="Embed" ProgID="Equation.DSMT4" r:id="rId1"/></w:object></w:r>
+            </w:p>
+            <w:p><w:pPr><w:pStyle w:val="Quote"/></w:pPr>
+                <w:r><w:t>See </w:t></w:r>
+                <w:r><w:object><o:OLEObject Type="Embed" ProgID="Equation.DSMT4" r:id="rId1"/></w:object></w:r>
+            </w:p>
+            <w:p><w:pPr><w:pStyle w:val="Code"/></w:pPr>
+                <w:r><w:object><o:OLEObject Type="Embed" ProgID="Equation.DSMT4" r:id="rId1"/></w:object></w:r>
+            </w:p>
+            </w:body></w:document>"#
+        );
+        let rels = rels_xml(&[("rId1", REL_OLE, "embeddings/eq.bin")]);
+        let bytes = docx_bin_parts(&[
+            ("word/document.xml", document.as_bytes()),
+            ("word/_rels/document.xml.rels", rels.as_bytes()),
+            ("word/styles.xml", styles.as_bytes()),
+            ("word/embeddings/eq.bin", &display_ole),
+        ]);
+
+        let doc = parse(&bytes).unwrap();
+        assert_eq!(doc.blocks.len(), 2, "{:?}", doc.blocks);
+        let Block::BlockQuote(inner) = &doc.blocks[0] else {
+            panic!("expected BlockQuote, got {:?}", doc.blocks[0]);
+        };
+        assert_eq!(inner.len(), 3, "{inner:?}");
+        assert!(matches!(
+            &inner[0],
+            Block::Paragraph(inlines) if matches!(&inlines[..], [Inline::Text { text, .. }] if text == "Intro")
+        ));
+        assert!(matches!(&inner[1], Block::Math(tex) if tex == "E=mc^{2}"));
+        assert!(matches!(
+            &inner[2],
+            Block::Paragraph(inlines)
+                if matches!(&inlines[..], [Inline::Text { text, .. }, Inline::Math(tex)] if text == "See " && tex == "E=mc^{2}")
+        ));
+        assert!(matches!(&doc.blocks[1], Block::CodeBlock { text, .. } if text == "E=mc^{2}"));
+
+        let md = crate::render::markdown::document_to_markdown(&doc);
+        assert!(md.contains("> Intro\n>\n> $$\n> E=mc^{2}\n> $$\n>\n> See $E=mc^{2}$"), "{md}");
+    }
 }

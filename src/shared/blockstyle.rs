@@ -68,6 +68,22 @@ impl StyledRun {
         }
     }
 
+    /// Add already-split blocks to an open quote container (e.g. a quote
+    /// paragraph whose display equations promote to `Block::Math`).
+    pub fn push_quote_blocks(&mut self, inner: Vec<Block>, out: &mut Vec<Block>) {
+        if self.style() != Some(BlockStyle::Quote) {
+            self.flush(out);
+            *self = StyledRun::Quote(Vec::new());
+        }
+        if let StyledRun::Quote(blocks) = self {
+            for block in inner {
+                if !matches!(&block, Block::Paragraph(inlines) if inlines_are_empty(inlines)) {
+                    blocks.push(block);
+                }
+            }
+        }
+    }
+
     /// Close the open container, if any.
     pub fn flush(&mut self, out: &mut Vec<Block>) {
         match std::mem::take(self) {

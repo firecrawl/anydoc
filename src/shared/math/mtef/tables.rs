@@ -81,7 +81,7 @@ pub(super) fn map_mtcode_pua(code: u16) -> Option<MtCodeMapping> {
         0xEF81..=0xEF83 => Latex("\\int"),
         0xEF91 => Char('0'),
 
-        // ED04..=ED08 (MTCode XML) alias ED10..=ED16 (MTCode 2001).
+        // ED04..=ED08 (MTCode XML) alias ED10..=ED13 and ED16 (MTCode 2001; ED14..=ED15 are unassigned).
         0xED02 => Latex("\\jmath"),
         0xED03 => Latex("\\digamma"),
         0xED04 | 0xED10 => Latex("\\mathrm{d}"),

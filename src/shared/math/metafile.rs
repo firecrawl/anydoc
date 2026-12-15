@@ -293,6 +293,7 @@ impl AppsMfccAssembler {
 }
 
 struct WmfcChunk<'a> {
+    record_count: u32,
     total_len: usize,
     remaining_len: usize,
     data: &'a [u8],
@@ -308,23 +309,25 @@ fn parse_wmfc_chunk(comment: &[u8]) -> Option<WmfcChunk<'_>> {
     if !is_wmfc_enhanced_metafile(comment) {
         return None;
     }
+    let record_count = get_u32(comment, 18)?;
     let current_size = usize::try_from(get_u32(comment, 22)?).ok()?;
     let remaining_len = usize::try_from(get_u32(comment, 26)?).ok()?;
     let total_len = usize::try_from(get_u32(comment, 30)?).ok()?;
-    if total_len == 0
+    if record_count == 0
+        || total_len == 0
         || total_len > MAX_COMMENT_BYTES
         || current_size == 0
-        || current_size > total_len
+        || current_size.checked_add(remaining_len).is_none_or(|n| n > total_len)
     {
         return None;
     }
     let data = comment.get(WMFC_HEADER_LEN..)?.get(..current_size)?;
-    Some(WmfcChunk { total_len, remaining_len, data })
+    Some(WmfcChunk { record_count, total_len, remaining_len, data })
 }
 
 enum EmbeddedEmfAssembler {
     Idle,
-    Collecting { total_len: usize, buf: Vec<u8> },
+    Collecting { record_count: u32, seen_records: u32, total_len: usize, buf: Vec<u8> },
 }
 
 impl EmbeddedEmfAssembler {
@@ -334,29 +337,49 @@ impl EmbeddedEmfAssembler {
             return None;
         };
 
-        let is_fresh_multi_start = chunk.remaining_len > 0
-            && chunk.data.len().checked_add(chunk.remaining_len) == Some(chunk.total_len);
-
-        if !is_fresh_multi_start
-            && let Self::Collecting { total_len, buf } = self
-            && *total_len == chunk.total_len
-            && buf.len().checked_add(chunk.data.len()).is_some_and(|n| n <= *total_len)
-        {
-            buf.extend_from_slice(chunk.data);
-            if buf.len() == *total_len {
-                let complete = std::mem::take(buf);
-                *self = Self::Idle;
-                return Some(complete);
+        if chunk.record_count == 1 {
+            *self = Self::Idle;
+            if chunk.data.len() == chunk.total_len && chunk.remaining_len == 0 {
+                return Some(chunk.data.to_vec());
             }
             return None;
         }
 
-        if chunk.data.len() == chunk.total_len {
-            *self = Self::Idle;
-            return Some(chunk.data.to_vec());
+        let is_fresh_multi_start = chunk.remaining_len > 0
+            && chunk.data.len().checked_add(chunk.remaining_len) == Some(chunk.total_len);
+
+        if is_fresh_multi_start {
+            *self = Self::Collecting {
+                record_count: chunk.record_count,
+                seen_records: 1,
+                total_len: chunk.total_len,
+                buf: chunk.data.to_vec(),
+            };
+            return None;
         }
 
-        *self = Self::Collecting { total_len: chunk.total_len, buf: chunk.data.to_vec() };
+        if let Self::Collecting { record_count, seen_records, total_len, buf } = self
+            && *record_count == chunk.record_count
+            && *total_len == chunk.total_len
+            && let Some(new_len) = buf.len().checked_add(chunk.data.len())
+            && new_len.checked_add(chunk.remaining_len) == Some(*total_len)
+        {
+            let next_seen = *seen_records + 1;
+            let done = new_len == *total_len;
+            if done && chunk.remaining_len == 0 && next_seen == *record_count {
+                buf.extend_from_slice(chunk.data);
+                let complete = std::mem::take(buf);
+                *self = Self::Idle;
+                return Some(complete);
+            }
+            if !done && chunk.remaining_len > 0 && next_seen < *record_count {
+                buf.extend_from_slice(chunk.data);
+                *seen_records = next_seen;
+                return None;
+            }
+        }
+
+        *self = Self::Idle;
         None
     }
 }
@@ -758,6 +781,68 @@ mod tests {
         let expected = vec![MetafilePayload::Mtef(mtef), MetafilePayload::MathMl(mathml)];
         assert_eq!(extract_payloads(&single_wmf), expected);
         assert_eq!(extract_payloads(&multi_wmf), expected);
+    }
+
+    #[test]
+    fn wmfc_rejects_mismatched_count_remaining_or_orphan_fragments() {
+        let mtef = sample_mtef5();
+        let inner_emf = build_emf(
+            88,
+            &[emf_gdicomment(&apps_mfcc_comment(
+                b"Design Science, Inc.",
+                mtef.len() as u32,
+                &mtef,
+            ))],
+        );
+        let total = inner_emf.len() as u32;
+        let c1 = inner_emf.len() / 3;
+        let c2 = (inner_emf.len() * 2) / 3;
+
+        // Dropped middle chunk: chunk 1 of 3 followed directly by chunk 3 of 3.
+        let dropped_mid = build_wmf(
+            true,
+            &[
+                wmf_escape_mfcomment(&wmfc_comment(3, &inner_emf[..c1], total - c1 as u32, total)),
+                wmf_escape_mfcomment(&wmfc_comment(3, &inner_emf[c2..], 0, total)),
+            ],
+        );
+        assert!(extract_payloads(&dropped_mid).is_empty());
+
+        // Count mismatch: claims 3 records but supplies 2 chunks summing to total_len.
+        let wrong_count = build_wmf(
+            true,
+            &[
+                wmf_escape_mfcomment(&wmfc_comment(3, &inner_emf[..c1], total - c1 as u32, total)),
+                wmf_escape_mfcomment(&wmfc_comment(3, &inner_emf[c1..], 0, total)),
+            ],
+        );
+        assert!(extract_payloads(&wrong_count).is_empty());
+
+        // Single record with nonzero remaining_len or zero record_count.
+        let bad_single = build_wmf(
+            true,
+            &[
+                wmf_escape_mfcomment(&wmfc_comment(0, &inner_emf, 0, total)),
+                wmf_escape_mfcomment(&wmfc_comment(1, &inner_emf[..c1], total - c1 as u32, total)),
+            ],
+        );
+        assert!(extract_payloads(&bad_single).is_empty());
+
+        // Orphan middle fragment when idle must not poison a subsequent valid sequence.
+        let orphan_then_valid = build_wmf(
+            true,
+            &[
+                wmf_escape_mfcomment(&wmfc_comment(
+                    3,
+                    &inner_emf[c1..c2],
+                    total - c2 as u32,
+                    total,
+                )),
+                wmf_escape_mfcomment(&wmfc_comment(2, &inner_emf[..c1], total - c1 as u32, total)),
+                wmf_escape_mfcomment(&wmfc_comment(2, &inner_emf[c1..], 0, total)),
+            ],
+        );
+        assert_eq!(extract_payloads(&orphan_then_valid), vec![MetafilePayload::Mtef(mtef)]);
     }
 
     #[test]

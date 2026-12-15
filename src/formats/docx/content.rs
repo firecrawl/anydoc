@@ -235,7 +235,15 @@ fn emit_paragraph(kind: ParaKind, pieces: Vec<Piece>, blocks: &mut Vec<Block>, r
             flush_list(blocks, &mut runs.list);
             for piece in pieces {
                 match piece {
-                    Piece::Inlines { inlines, .. } => runs.styled.push(style, inlines, blocks),
+                    Piece::Inlines { inlines, display_math } => {
+                        if style == BlockStyle::Quote && display_math.iter().any(|&d| d) {
+                            let mut inner = Vec::new();
+                            emit_math_piece(inlines, &display_math, &mut inner);
+                            runs.styled.push_quote_blocks(inner, blocks);
+                        } else {
+                            runs.styled.push(style, inlines, blocks);
+                        }
+                    }
                     Piece::Blocks(attachments) => {
                         runs.styled.flush(blocks);
                         blocks.extend(attachments);
