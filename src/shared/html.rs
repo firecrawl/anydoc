@@ -359,7 +359,12 @@ impl Builder<'_> {
 
     fn walk_elem(&mut self, elem: &Element, delta: StyleDelta) -> Result<(), ConvertError> {
         let props = self.element_props(elem);
-        if props.hidden == Some(true) {
+        // The `hidden` attribute hides like the UA stylesheet's
+        // `display: none` for it: author CSS that displays the element
+        // (`props.hidden == Some(false)`) overrides it, as in a browser.
+        if props.hidden == Some(true)
+            || (elem.attr_any("hidden").is_some() && props.hidden != Some(false))
+        {
             return Ok(());
         }
         // Cascade order: inherited delta, then the tag's presentational
@@ -902,6 +907,24 @@ mod tests {
         );
         let out = blocks(&html);
         assert!(!out.is_empty());
+    }
+
+    #[test]
+    fn hidden_attribute_hides_unless_css_displays_it() {
+        // The `hidden` attribute is the UA stylesheet's `display: none`;
+        // author CSS displaying the element overrides it, as in a browser.
+        let out = blocks(
+            r#"<body><p>shown</p><p hidden="hidden">secret</p><div hidden="hidden"><p>nested</p></div></body>"#,
+        );
+        assert_eq!(out.len(), 1);
+        assert_eq!(para_text(&out[0]), "shown");
+
+        let out = blocks_with_css(
+            r#"<body><p class="peek" hidden>revealed</p></body>"#,
+            ".peek { display: block }",
+        );
+        assert_eq!(out.len(), 1);
+        assert_eq!(para_text(&out[0]), "revealed");
     }
 
     #[test]
