@@ -20,6 +20,14 @@ impl Tex {
         self.out.is_empty()
     }
 
+    pub fn len(&self) -> usize {
+        self.out.len()
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.out
+    }
+
     pub fn contains(&self, c: char) -> bool {
         self.out.contains(c)
     }
@@ -364,7 +372,7 @@ pub(crate) fn symbol(c: char) -> Option<&'static str> {
         'Ρ' => "P",
         'Σ' => "\\Sigma",
         'Τ' => "T",
-        'Υ' => "\\Upsilon",
+        'Υ' | 'ϒ' => "\\Upsilon",
         'Φ' => "\\Phi",
         'Χ' => "X",
         'Ψ' => "\\Psi",
@@ -413,6 +421,10 @@ pub(crate) fn symbol(c: char) -> Option<&'static str> {
         '†' => "\\dagger",
         '‡' => "\\ddagger",
         '⋆' => "\\star",
+        '•' => "\\bullet",
+        '⋄' => "\\diamond",
+        '⊲' => "\\triangleleft",
+        '⊳' => "\\triangleright",
         // Relations
         '≤' | '⩽' => "\\le",
         '≥' | '⩾' => "\\ge",
@@ -436,7 +448,9 @@ pub(crate) fn symbol(c: char) -> Option<&'static str> {
         '⊆' => "\\subseteq",
         '⊇' => "\\supseteq",
         '⊄' => "\\not\\subset",
+        '⊅' => "\\not\\supset",
         '⊈' => "\\nsubseteq",
+        '⊉' => "\\nsupseteq",
         '⊊' => "\\subsetneq",
         '⊋' => "\\supsetneq",
         '⊏' => "\\sqsubset",
@@ -445,7 +459,7 @@ pub(crate) fn symbol(c: char) -> Option<&'static str> {
         '⊒' => "\\sqsupseteq",
         '∈' => "\\in",
         '∉' => "\\notin",
-        '∋' => "\\ni",
+        '∋' | '∍' => "\\ni",
         '∌' => "\\not\\ni",
         '≐' => "\\doteq",
         '≜' => "\\triangleq",
@@ -492,7 +506,12 @@ pub(crate) fn symbol(c: char) -> Option<&'static str> {
         '↪' => "\\hookrightarrow",
         '⇀' => "\\rightharpoonup",
         '↼' => "\\leftharpoonup",
+        '⇁' => "\\rightharpoondown",
+        '↽' => "\\leftharpoondown",
         '⇌' => "\\rightleftharpoons",
+        '⇋' => "\\leftrightharpoons",
+        '⇄' => "\\rightleftarrows",
+        '⇆' => "\\leftrightarrows",
         '↶' => "\\curvearrowleft",
         '↷' => "\\curvearrowright",
         // Logic and sets
@@ -515,14 +534,24 @@ pub(crate) fn symbol(c: char) -> Option<&'static str> {
         '√' => "\\surd",
         '∠' => "\\angle",
         '∡' => "\\measuredangle",
+        '∢' => "\\sphericalangle",
         '△' => "\\triangle",
         '□' | '◻' => "\\square",
         '◊' => "\\lozenge",
+        '♠' => "\\spadesuit",
+        '♥' => "\\heartsuit",
+        '♦' => "\\diamondsuit",
+        '♣' => "\\clubsuit",
+        'ı' => "\\imath",
+        'ȷ' => "\\jmath",
+        '⌣' => "\\smile",
+        '⌢' => "\\frown",
         '°' => "^{\\circ}",
         '′' => "'",
         '″' => "''",
         '‴' => "'''",
         '⁗' => "''''",
+        '‵' => "\\backprime",
         '…' => "\\ldots",
         '⋯' => "\\cdots",
         '⋮' => "\\vdots",
