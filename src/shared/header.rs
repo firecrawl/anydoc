@@ -110,7 +110,15 @@ pub fn resolve_header_rows(table: &Table, declared: usize) -> usize {
             // A column of numbers, dates or booleans under a label that is
             // none of those: the label does not belong to its own column.
             Some(kind) if kind != Kind::Text => {
-                if classify(label) == Some(Kind::Text) {
+                // A wrapped label is still a label, but only while it stays
+                // short and none of its lines reads as one of the column's
+                // own values: `2026` over `2027` is a number, not a label.
+                let wrapped = label.contains('\n');
+                let wrapped_value = label.lines().any(|line| classify(line) == Some(kind));
+                if classify(label) == Some(Kind::Text)
+                    && !(wrapped && label_len(label) > MAX_LABEL)
+                    && !wrapped_value
+                {
                     header_votes += 1;
                 } else {
                     data_votes += 1;
@@ -137,10 +145,7 @@ pub fn resolve_header_rows(table: &Table, declared: usize) -> usize {
     // Text above text, with no value repeated: only the shape of the row is
     // left to go on. Short single-line entries read as labels, and the
     // alternative is the empty header row every such table renders today.
-    let labelled = head
-        .iter()
-        .take(width)
-        .all(|v| v.lines().map(|l| l.chars().count()).max().unwrap_or(0) <= MAX_LABEL);
+    let labelled = head.iter().take(width).all(|v| label_len(v) <= MAX_LABEL);
     usize::from(labelled)
 }
 
@@ -174,6 +179,13 @@ fn slot_text(slot: &CellSlot) -> String {
 /// values below it.
 fn fold(value: &str) -> String {
     value.trim().to_lowercase()
+}
+
+/// Length of a cell's text with its line breaks taken out: a label that
+/// wraps still counts as one label, and a block of lines counts as all of
+/// them, so a stack of short lines cannot pass for a short label.
+fn label_len(value: &str) -> usize {
+    value.chars().filter(|c| *c != '\n').count()
 }
 
 /// The kind at least [`DOMINANCE_NUM`]/[`DOMINANCE_DEN`] of the values share,
@@ -276,6 +288,27 @@ mod tests {
             detect(&[&["When\n(UTC)", "ok"], &["2026-03-15", "TRUE"], &["2026-03-16", "FALSE"]]),
             1
         );
+    }
+
+    #[test]
+    fn a_block_of_short_lines_is_data_not_a_label() {
+        // Address blocks: every line is short, the cell is not.
+        assert_eq!(
+            detect(&[
+                &[
+                    "Av. Roca 1234, piso 3\nSan Miguel de Tucum\u{e1}n\nT4000\nArgentina\nContacto: 381 555 0101",
+                    "Calle 25 de Mayo 91\nSan Miguel de Tucum\u{e1}n\nT4000\nArgentina\nHorario: 9 a 18",
+                ],
+                &["a", "b"],
+                &["c", "d"],
+            ]),
+            0
+        );
+    }
+
+    #[test]
+    fn a_wrapped_number_does_not_vote_as_a_label() {
+        assert_eq!(detect(&[&["2026\n2027", "Q1\nQ2"], &["1", "2"], &["3", "4"]]), 0);
     }
 
     #[test]
