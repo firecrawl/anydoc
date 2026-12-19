@@ -151,6 +151,22 @@ mod tests {
     }
 
     #[test]
+    fn a_ruby_base_text_survives_without_its_pronunciation() {
+        let document = r#"<w:document
+            xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+            <w:body><w:p>
+            <w:r><w:t xml:space="preserve">Before </w:t></w:r>
+            <w:r><w:ruby><w:rubyPr><w:rubyAlign w:val="distributeSpace"/></w:rubyPr>
+            <w:rt><w:r><w:t>to</w:t></w:r></w:rt>
+            <w:rubyBase><w:r><w:t>東</w:t></w:r></w:rubyBase></w:ruby></w:r>
+            <w:r><w:t xml:space="preserve"> after</w:t></w:r>
+            </w:p></w:body></w:document>"#;
+        let doc = parse(&docx(document, "")).unwrap();
+        let Block::Paragraph(inlines) = &doc.blocks[0] else { panic!("expected paragraph") };
+        assert_eq!(crate::model::inlines_to_plain_text(inlines), "Before 東 after");
+    }
+
+    #[test]
     fn linked_image_relationship_becomes_an_external_source() {
         // M9: `r:link` with an external-mode relationship must carry the URL
         // instead of failing the internal-part loader.
