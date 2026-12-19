@@ -156,9 +156,9 @@ mod tests {
             xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
             <w:body><w:p>
             <w:r><w:t xml:space="preserve">Before </w:t></w:r>
-            <w:ruby><w:rubyPr><w:rubyAlign w:val="distributeSpace"/></w:rubyPr>
+            <w:r><w:ruby><w:rubyPr><w:rubyAlign w:val="distributeSpace"/></w:rubyPr>
             <w:rt><w:r><w:t>to</w:t></w:r></w:rt>
-            <w:rubyBase><w:r><w:t>東</w:t></w:r></w:rubyBase></w:ruby>
+            <w:rubyBase><w:r><w:t>東</w:t></w:r></w:rubyBase></w:ruby></w:r>
             <w:r><w:t xml:space="preserve"> after</w:t></w:r>
             </w:p></w:body></w:document>"#;
         let doc = parse(&docx(document, "")).unwrap();

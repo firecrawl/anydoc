@@ -543,6 +543,14 @@ impl<'a, 'b, 'e> InlineWalker<'a, 'b, 'e> {
                         f.instr.push_str(&child.text());
                     }
                 }
+                // A phonetic guide is a run-level element: Word puts
+                // `w:ruby` inside `w:r`, so it has to be handled here as
+                // well as at paragraph level.
+                "ruby" => {
+                    if let Some(base) = child.find(ns::W, "rubyBase") {
+                        self.walk(base)?;
+                    }
+                }
                 _ => {}
             }
         }
