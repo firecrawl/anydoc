@@ -897,6 +897,22 @@ mod tests {
     }
 
     #[test]
+    fn japanese_era_date_formats_render_as_dates() {
+        // `[$-411]ge\.m\.d;@` as openpyxl writes it, the shape Japanese
+        // government spreadsheets use; 19682 is 1953-11-19.
+        let wb = Wb {
+            styles: Some(
+                r#"<numFmts><numFmt numFmtId="164" formatCode="[$-411]ge\.m\.d;@"/></numFmts><cellXfs><xf numFmtId="164"/></cellXfs>"#,
+            ),
+            ..one_sheet(
+                r#"<sheetData><row r="1"><c r="A1" s="0"><v>19682</v></c></row></sheetData>"#,
+            )
+        };
+        let doc = parse(&wb.build()).unwrap();
+        assert_eq!(texts(first_table(&doc)), vec![vec!["1953-11-19"]]);
+    }
+
+    #[test]
     fn merge_extends_past_the_populated_range() {
         // Issue #8: the only populated cell anchors F1:O3, so the grid must
         // widen to the merge's full 3x10 extent instead of clipping to the
