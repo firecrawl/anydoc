@@ -442,6 +442,14 @@ fn parse_section(s: &str) -> Option<Section> {
                 raw.push(Tok::Exp { plus: chars[i + 1] == '+' });
                 i += 2;
             }
+            // `e` is the year within the era (`ee` zero-pads it).
+            'e' => {
+                has_date = true;
+                runs.push('y');
+                while i < chars.len() && chars[i] == 'e' {
+                    i += 1;
+                }
+            }
             'y' | 'Y' | 'd' | 'D' | 'h' | 'H' | 's' | 'S' | 'm' | 'M' => {
                 has_date = true;
                 runs.push(c.to_ascii_lowercase());
@@ -452,7 +460,15 @@ fn parse_section(s: &str) -> Option<Section> {
             'g' | 'G' => {
                 let word: String = chars[i..chars.len().min(i + 7)].iter().collect();
                 if !word.eq_ignore_ascii_case("general") {
-                    return None;
+                    // An era name run (`g`, `gg`, `ggg`), as in the Japanese
+                    // `[$-411]ge.m.d`: the section is a date. The serial
+                    // renders as ISO, so the era itself is not reproduced.
+                    has_date = true;
+                    runs.push('y');
+                    while i < chars.len() && chars[i].eq_ignore_ascii_case(&c) {
+                        i += 1;
+                    }
+                    continue;
                 }
                 has_general = true;
                 // Adjacent literals merge, so the split has to be recorded
@@ -1285,6 +1301,11 @@ mod tests {
         // `m` is minutes beside an hour or a second, and months otherwise.
         assert_eq!(parts("mm:ss"), (false, true, false));
         assert_eq!(parts("mm/dd/yyyy"), (true, false, false));
+        // Japanese era formats: `g` names the era, `e` its year.
+        assert_eq!(parts(r"[$-411]ge\.m\.d"), (true, false, false));
+        assert_eq!(parts("[$-411]ge.m.d"), (true, false, false));
+        assert_eq!(parts("[$-411]ggge\"年\"m\"月\"d\"日\""), (true, false, false));
+        assert_eq!(parts("[$-411]ggg ee/mm/dd h:mm"), (true, true, false));
     }
 
     #[test]
