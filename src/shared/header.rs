@@ -114,7 +114,10 @@ pub fn resolve_header_rows(table: &Table, declared: usize) -> usize {
                 // short and none of its lines reads as one of the column's
                 // own values: `2026` over `2027` is a number, not a label.
                 let wrapped = label.contains('\n');
-                let wrapped_value = label.lines().any(|line| classify(line) == Some(kind));
+                // A value can also be split by the wrap itself: `2026-` over
+                // `03-15` is one date, so the joined text is classified too.
+                let wrapped_value = label.lines().any(|line| classify(line) == Some(kind))
+                    || classify(&label.replace('\n', "")) == Some(kind);
                 if classify(label) == Some(Kind::Text)
                     && !(wrapped && label_len(label) > MAX_LABEL)
                     && !wrapped_value
@@ -301,6 +304,18 @@ mod tests {
                 ],
                 &["a", "b"],
                 &["c", "d"],
+            ]),
+            0
+        );
+    }
+
+    #[test]
+    fn a_date_split_across_a_line_break_is_data() {
+        assert_eq!(
+            detect(&[
+                &["2026-\n03-15", "ok"],
+                &["2026-03-16", "TRUE"],
+                &["2026-03-17", "FALSE"],
             ]),
             0
         );
