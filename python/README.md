@@ -41,6 +41,8 @@ markdown = anydoc.to_markdown_bytes(data)
 markdown = anydoc.to_markdown_bytes(data, "csv")
 
 # Get Markdown and embedded assets in one parse (all document formats except PDF):
+with open("book.epub", "rb") as book:
+    epub_bytes = book.read()
 markdown, assets = anydoc.to_markdown_with_assets(epub_bytes)
 
 # Or stop at the document model, which also carries embedded assets:
