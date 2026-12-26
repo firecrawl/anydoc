@@ -361,7 +361,7 @@ pub struct Asset {
     data: Py<PyBytes>,
 }
 
-fn asset(py: Python<'_>, asset: model::Asset) -> PyResult<Asset> {
+pub(crate) fn asset(py: Python<'_>, asset: model::Asset) -> PyResult<Asset> {
     Ok(Asset {
         id: asset.id.0,
         media_type: asset.media_type,

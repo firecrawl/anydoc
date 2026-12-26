@@ -71,6 +71,12 @@ def to_markdown_bytes(data: bytes | bytearray, format: Format | None = None) -> 
     detected from the content, which signature-less formats (CSV) have to
     name explicitly."""
 
+def to_markdown_with_assets(
+    data: bytes | bytearray, format: Format | None = None
+) -> tuple[str, list[Asset]]:
+    """Return Markdown and embedded assets in one parse. Supports the same
+    formats as `to_document`, which excludes PDF."""
+
 def to_document(data: bytes | bytearray, format: Format | None = None) -> Document:
     """Parse an in-memory document into the document model, which also
     carries the embedded assets. Without a format, it is detected from the

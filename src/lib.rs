@@ -126,6 +126,19 @@ pub fn to_markdown_bytes(
     Ok(document_to_markdown(&to_document(bytes, format)?))
 }
 
+/// Convert an in-memory document to Markdown and return its embedded assets
+/// in [`model::Document::assets`] order, parsing the input only once.
+///
+/// This accepts the same formats as [`to_document`]. For PDFs, use
+/// [`to_markdown_bytes`] instead.
+pub fn to_markdown_with_assets(
+    bytes: &[u8],
+    format: impl Into<Option<Format>>,
+) -> Result<(String, Vec<model::Asset>), ConvertError> {
+    let document = to_document(bytes, format)?;
+    Ok((document_to_markdown(&document), document.assets))
+}
+
 /// Parse an in-memory document into the document model. Pass a [`Format`] to
 /// select the parser, or `None` to detect it from the content.
 ///

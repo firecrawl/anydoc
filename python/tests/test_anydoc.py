@@ -101,6 +101,26 @@ class AnydocTest(unittest.TestCase):
         self.assertGreater(len(image.data), 0)
         self.assertEqual(image.id, document.assets.index(image))
 
+    def test_markdown_with_assets_matches_both_epub_outputs(self):
+        data = (FIXTURES / "epub" / "book.epub").read_bytes()
+        markdown, assets = anydoc.to_markdown_with_assets(data)
+        self.assertEqual(markdown, anydoc.to_markdown_bytes(data))
+        self.assertTrue(any(asset.media_type == "image/png" for asset in assets))
+        expected = anydoc.to_document(data).assets
+        self.assertEqual(
+            [(a.id, a.media_type, a.origin_part, a.data) for a in assets],
+            [(a.id, a.media_type, a.origin_part, a.data) for a in expected],
+        )
+
+    def test_markdown_with_assets_uses_document_formats(self):
+        data = CSV.read_bytes()
+        self.assertEqual(
+            anydoc.to_markdown_with_assets(data, "csv"),
+            (anydoc.to_markdown_bytes(data, "csv"), []),
+        )
+        with self.assertRaises(anydoc.UnsupportedError):
+            anydoc.to_markdown_with_assets(MIXED.read_bytes())
+
     def test_format_detection_reads_content_extension_and_path(self):
         self.assertEqual(anydoc.format_from_bytes(RICH.read_bytes()), "docx")
         # CSV carries no signature: only the extension names it.
