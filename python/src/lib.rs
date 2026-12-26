@@ -177,6 +177,23 @@ fn to_markdown_bytes(py: Python<'_>, data: Vec<u8>, format: Option<&str>) -> PyR
     py.detach(|| anydoc::to_markdown_bytes(&data, format)).map_err(|e| convert_error(py, e))
 }
 
+/// Return Markdown and the embedded assets from a single parse. Accepts the
+/// same formats as `to_document`, which excludes PDF.
+#[pyfunction]
+#[pyo3(signature = (data, format=None))]
+fn to_markdown_with_assets(
+    py: Python<'_>,
+    data: Vec<u8>,
+    format: Option<&str>,
+) -> PyResult<(String, Vec<document::Asset>)> {
+    let format = format.map(parse_format).transpose()?;
+    let (markdown, assets) = py
+        .detach(|| anydoc::to_markdown_with_assets(&data, format))
+        .map_err(|e| convert_error(py, e))?;
+    let assets = assets.into_iter().map(|a| document::asset(py, a)).collect::<PyResult<_>>()?;
+    Ok((markdown, assets))
+}
+
 /// Parse an in-memory document into the document model, which also carries
 /// the embedded assets. Without a format, it is detected from the content.
 ///
@@ -203,6 +220,7 @@ fn _anydoc(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(format_from_path, m)?)?;
     m.add_function(wrap_pyfunction!(to_markdown, m)?)?;
     m.add_function(wrap_pyfunction!(to_markdown_bytes, m)?)?;
+    m.add_function(wrap_pyfunction!(to_markdown_with_assets, m)?)?;
     m.add_function(wrap_pyfunction!(to_document, m)?)?;
     m.add_class::<document::Asset>()?;
     m.add_class::<document::Block>()?;

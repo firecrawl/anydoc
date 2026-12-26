@@ -40,6 +40,9 @@ markdown = anydoc.to_markdown_bytes(data)
 # Or name it, which signature-less formats (CSV) need:
 markdown = anydoc.to_markdown_bytes(data, "csv")
 
+# Get Markdown and embedded assets in one parse (all document formats except PDF):
+markdown, assets = anydoc.to_markdown_with_assets(epub_bytes)
+
 # Or stop at the document model, which also carries embedded assets:
 document = anydoc.to_document(data)
 ```
