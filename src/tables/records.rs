@@ -442,16 +442,8 @@ fn compact_grid(raw: &RawTable) -> RawTable {
             {
                 cs += 1;
             }
-            let mut rs = 1;
-            while r + rs < new_rows
-                && mat[r + rs][ci].origin_row == cell.origin_row
-                && mat[r + rs][ci].origin_col == cell.origin_col
-            {
-                rs += 1;
-            }
             out_row.push(Slot::Origin(GridCell {
                 text: cell.text.clone(),
-                row_span: rs,
                 col_span: cs,
                 is_header: cell.is_header,
                 is_footer: cell.is_footer,

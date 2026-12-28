@@ -76,7 +76,6 @@ impl ActiveTable {
 
         self.rows[r].push(Slot::Origin(GridCell {
             text,
-            row_span,
             col_span,
             is_header: cb.is_header,
             is_footer: cb.is_footer,

@@ -19,7 +19,6 @@ pub(crate) use html::normalize_ws;
 #[derive(Debug, Clone, Default)]
 pub(crate) struct GridCell {
     pub text: String,
-    pub row_span: usize,
     pub col_span: usize,
     pub is_header: bool,
     pub is_footer: bool,
@@ -263,7 +262,6 @@ fn convert_anydoc_table(table: &Table, source: &str, caption: Option<String>) ->
                     let (text, is_bold) = flatten_cell_blocks(&cell.blocks);
                     out_row.push(Slot::Origin(GridCell {
                         text,
-                        row_span: (cell.row_span as usize).max(1),
                         col_span: (cell.col_span as usize).max(1),
                         is_header,
                         is_footer: false,
@@ -378,7 +376,6 @@ fn parse_markdown_tables(md: &str) -> Vec<RawTable> {
                             .map(|text| {
                                 Slot::Origin(GridCell {
                                     text: normalize_ws(&text),
-                                    row_span: 1,
                                     col_span: 1,
                                     is_header: r == 0,
                                     is_footer: false,
