@@ -150,9 +150,11 @@ pub fn to_json(tables: &[ExtractedTable]) -> String {
     out
 }
 
-/// Extract structured tables from an HTML string in source order.
-pub fn extract_html(input: &str) -> Vec<ExtractedTable> {
-    html::parse_html_tables(input).iter().map(records::structure_table).collect()
+/// Extract structured tables from an HTML string in source order, enforcing
+/// [`crate::package::limits`] budgets on nesting depth, span expansion, and
+/// grid size.
+pub fn extract_html(input: &str) -> Result<Vec<ExtractedTable>, ConvertError> {
+    Ok(html::parse_html_tables(input)?.iter().map(records::structure_table).collect())
 }
 
 /// Extract structured tables from an already-parsed [`Document`].
@@ -172,7 +174,7 @@ pub fn extract_file(path: impl AsRef<Path>) -> Result<Vec<ExtractedTable>, Conve
         .and_then(|e| e.to_str())
         .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "html" | "htm" | "xhtml"))
     {
-        return Ok(extract_html(&String::from_utf8_lossy(&bytes)));
+        return extract_html(&String::from_utf8_lossy(&bytes));
     }
     let format = Format::from_bytes(&bytes).or_else(|| Format::from_path(path));
     extract_bytes(&bytes, format)
@@ -189,7 +191,7 @@ pub fn extract_bytes(
 ) -> Result<Vec<ExtractedTable>, ConvertError> {
     let explicit = format.into();
     if explicit.is_none() && looks_like_html(bytes) {
-        return Ok(extract_html(&String::from_utf8_lossy(bytes)));
+        return extract_html(&String::from_utf8_lossy(bytes));
     }
     let fmt = resolve_format(bytes, explicit)?;
     if fmt == Format::Pdf {
@@ -572,7 +574,7 @@ mod tests {
             <tr><td>Total</td><td>136</td><td>164</td><td>$1,256</td></tr>
           </tbody>
         </table>"#;
-        let tables = extract_html(html);
+        let tables = extract_html(html).unwrap();
         assert_eq!(tables.len(), 1);
         match &tables[0] {
             ExtractedTable::Data { orientation, columns, stub, records, .. } => {
@@ -607,7 +609,7 @@ mod tests {
           <tr><td>Grand Total<td>$<td>15.5M<td>$<td>23.1M
           <tr><td colspan=5>Source: Unaudited internal figures.
         </table>"#;
-        let tables = extract_html(html);
+        let tables = extract_html(html).unwrap();
         assert_eq!(tables.len(), 1);
         match &tables[0] {
             ExtractedTable::Data { caption, records, notes, .. } => {
@@ -634,7 +636,7 @@ mod tests {
           <tr><th>Headquarters</th><td>San Francisco, CA</td></tr>
           <tr><th>License</th><td>MIT / AGPL-3.0</td></tr>
         </table>"#;
-        let tables = extract_html(html);
+        let tables = extract_html(html).unwrap();
         assert_eq!(tables.len(), 1);
         match &tables[0] {
             ExtractedTable::Data { orientation, caption, records, .. } => {
@@ -658,10 +660,27 @@ mod tests {
           <tr><td><a href="/a">Home</a></td><td><a href="/b">Blog</a></td></tr>
           <tr><td><a href="/c">Pricing</a></td><td><a href="/d">Login</a></td></tr>
         </table>"#;
-        let tables = extract_html(html);
+        let tables = extract_html(html).unwrap();
         assert_eq!(tables.len(), 2);
         assert!(matches!(tables[0], ExtractedTable::Layout { .. }));
         assert!(matches!(tables[1], ExtractedTable::Layout { .. }));
+    }
+
+    #[test]
+    fn html_excessive_nesting_hits_resource_limit() {
+        let mut html = String::new();
+        for _ in 0..260 {
+            html.push_str("<table><tr><td>");
+        }
+        let err = extract_html(&html).unwrap_err();
+        assert!(matches!(err, ConvertError::ResourceLimit { limit: "max_xml_depth", .. }));
+    }
+
+    #[test]
+    fn html_excessive_span_expansion_hits_resource_limit() {
+        let html = r#"<table><tr><td colspan="5000" rowspan="5000">bomb</td></tr></table>"#;
+        let err = extract_html(html).unwrap_err();
+        assert!(matches!(err, ConvertError::ResourceLimit { limit: "max_expansion", .. }));
     }
 
     #[test]

@@ -1,6 +1,8 @@
 //! Forgiving, zero-dependency messy HTML table parser.
 
 use super::{GridCell, RawTable, Slot};
+use crate::error::ConvertError;
+use crate::package::limits;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy)]
@@ -22,13 +24,15 @@ struct ActiveTable {
     head_row_count: usize,
     in_row: bool,
     active_cell: Option<CellBuilder>,
+    expansion: u64,
+    slots: u64,
 }
 
 struct CellBuilder {
     is_header: bool,
     is_footer: bool,
-    row_span: usize,
-    col_span: usize,
+    row_span: u64,
+    col_span: u64,
     text: String,
     bold_chars: usize,
     link_chars: usize,
@@ -53,15 +57,32 @@ impl ActiveTable {
             head_row_count: 0,
             in_row: false,
             active_cell: None,
+            expansion: 0,
+            slots: 0,
         }
     }
 
-    fn flush_cell(&mut self) {
+    fn flush_cell(&mut self) -> Result<(), ConvertError> {
         let Some(cb) = self.active_cell.take() else {
-            return;
+            return Ok(());
         };
         if !self.in_row {
-            self.start_row();
+            self.start_row()?;
+        }
+        let area = cb.row_span.max(1).saturating_mul(cb.col_span.max(1));
+        self.expansion = self.expansion.saturating_add(area.saturating_sub(1));
+        if self.expansion > limits::MAX_EXPANSION {
+            return Err(ConvertError::ResourceLimit {
+                limit: "max_expansion",
+                detail: "HTML table span expansion exceeds the content budget".into(),
+            });
+        }
+        self.slots = self.slots.saturating_add(area);
+        if self.slots > limits::MAX_GRID_SLOTS {
+            return Err(ConvertError::ResourceLimit {
+                limit: "max_grid_slots",
+                detail: "HTML table grid positions exceed the content budget".into(),
+            });
         }
         let r = self.rows.len() - 1;
         while let Some((or, oc)) = self.pending.remove(&(r, self.rows[r].len())) {
@@ -71,8 +92,8 @@ impl ActiveTable {
         let text = normalize_ws(&cb.text);
         let is_bold = cb.total_chars > 0 && cb.bold_chars * 2 >= cb.total_chars;
         let link_only = cb.total_chars > 0 && cb.link_chars * 10 >= cb.total_chars * 9;
-        let row_span = cb.row_span.clamp(1, 500);
-        let col_span = cb.col_span.clamp(1, 200);
+        let row_span = usize::try_from(cb.row_span.max(1)).unwrap_or(usize::MAX);
+        let col_span = usize::try_from(cb.col_span.max(1)).unwrap_or(usize::MAX);
 
         self.rows[r].push(Slot::Origin(GridCell {
             text,
@@ -95,21 +116,23 @@ impl ActiveTable {
                 }
             }
         }
+        Ok(())
     }
 
-    fn start_row(&mut self) {
-        self.flush_cell();
+    fn start_row(&mut self) -> Result<(), ConvertError> {
+        self.flush_cell()?;
         if self.in_row {
-            self.end_row();
+            self.end_row()?;
         }
         self.rows.push(Vec::new());
         self.in_row = true;
+        Ok(())
     }
 
-    fn end_row(&mut self) {
-        self.flush_cell();
+    fn end_row(&mut self) -> Result<(), ConvertError> {
+        self.flush_cell()?;
         if !self.in_row {
-            return;
+            return Ok(());
         }
         let r = self.rows.len() - 1;
         while let Some((or, oc)) = self.pending.remove(&(r, self.rows[r].len())) {
@@ -122,13 +145,14 @@ impl ActiveTable {
             self.head_row_count += 1;
         }
         self.in_row = false;
+        Ok(())
     }
 
-    fn finish(mut self) -> RawTable {
-        self.end_row();
+    fn finish(mut self) -> Result<RawTable, ConvertError> {
+        self.end_row()?;
         self.rows.retain(|row| !row.is_empty());
         let caption = self.caption.map(|s| normalize_ws(&s)).filter(|s| !s.is_empty());
-        RawTable {
+        Ok(RawTable {
             source: "html".into(),
             caption,
             page: None,
@@ -137,11 +161,11 @@ impl ActiveTable {
             role_presentation: self.role_presentation,
             has_form_controls: self.has_form_controls,
             hint_layout: self.role_presentation,
-        }
+        })
     }
 }
 
-pub(crate) fn parse_html_tables(html: &str) -> Vec<RawTable> {
+pub(crate) fn parse_html_tables(html: &str) -> Result<Vec<RawTable>, ConvertError> {
     let bytes = html.as_bytes();
     let len = bytes.len();
     let mut i = 0usize;
@@ -191,13 +215,19 @@ pub(crate) fn parse_html_tables(html: &str) -> Vec<RawTable> {
 
             match (is_close, tag_name.as_str()) {
                 (false, "table") => {
+                    if stack.len() >= limits::MAX_XML_DEPTH {
+                        return Err(ConvertError::ResourceLimit {
+                            limit: "max_xml_depth",
+                            detail: "HTML table nesting exceeds the depth budget".into(),
+                        });
+                    }
                     stack.push(ActiveTable::new(attrs));
                     order_stack.push(order_seq);
                     order_seq += 1;
                 }
                 (true, "table") => {
                     if let (Some(tbl), Some(ord)) = (stack.pop(), order_stack.pop()) {
-                        let raw = tbl.finish();
+                        let raw = tbl.finish()?;
                         if !raw.grid.is_empty() {
                             finished.push((ord, raw));
                         }
@@ -219,37 +249,37 @@ pub(crate) fn parse_html_tables(html: &str) -> Vec<RawTable> {
                 }
                 (false, "thead") => {
                     if let Some(tbl) = stack.last_mut() {
-                        tbl.end_row();
+                        tbl.end_row()?;
                         tbl.section = Section::Head;
                     }
                 }
                 (true, "thead") | (false, "tbody") | (true, "tfoot") => {
                     if let Some(tbl) = stack.last_mut() {
-                        tbl.end_row();
+                        tbl.end_row()?;
                         tbl.section = Section::Body;
                     }
                 }
                 (false, "tfoot") => {
                     if let Some(tbl) = stack.last_mut() {
-                        tbl.end_row();
+                        tbl.end_row()?;
                         tbl.section = Section::Foot;
                     }
                 }
                 (false, "tr") => {
                     if let Some(tbl) = stack.last_mut() {
-                        tbl.start_row();
+                        tbl.start_row()?;
                     }
                 }
                 (true, "tr") => {
                     if let Some(tbl) = stack.last_mut() {
-                        tbl.end_row();
+                        tbl.end_row()?;
                     }
                 }
                 (false, "th" | "td") => {
                     if let Some(tbl) = stack.last_mut() {
-                        tbl.flush_cell();
+                        tbl.flush_cell()?;
                         if !tbl.in_row {
-                            tbl.start_row();
+                            tbl.start_row()?;
                         }
                         tbl.active_cell = Some(CellBuilder {
                             is_header: tag_name == "th" || matches!(tbl.section, Section::Head),
@@ -267,7 +297,7 @@ pub(crate) fn parse_html_tables(html: &str) -> Vec<RawTable> {
                 }
                 (true, "th" | "td") => {
                     if let Some(tbl) = stack.last_mut() {
-                        tbl.flush_cell();
+                        tbl.flush_cell()?;
                     }
                 }
                 (false, "br" | "p" | "div" | "li" | "hr") => {
@@ -330,14 +360,14 @@ pub(crate) fn parse_html_tables(html: &str) -> Vec<RawTable> {
     }
 
     while let (Some(tbl), Some(ord)) = (stack.pop(), order_stack.pop()) {
-        let raw = tbl.finish();
+        let raw = tbl.finish()?;
         if !raw.grid.is_empty() {
             finished.push((ord, raw));
         }
     }
 
     finished.sort_by_key(|(ord, _)| *ord);
-    finished.into_iter().map(|(_, t)| t).collect()
+    Ok(finished.into_iter().map(|(_, t)| t).collect())
 }
 
 fn find_tag_end(bytes: &[u8], mut i: usize) -> usize {
@@ -402,9 +432,9 @@ fn get_attr(attrs: &str, name: &str) -> Option<String> {
     None
 }
 
-fn parse_span(attrs: &str, name: &str) -> usize {
+fn parse_span(attrs: &str, name: &str) -> u64 {
     get_attr(attrs, name)
-        .and_then(|v| v.trim().parse::<usize>().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
         .filter(|&n| n >= 1)
         .unwrap_or(1)
 }
