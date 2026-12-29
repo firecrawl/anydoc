@@ -123,7 +123,9 @@ pub fn to_markdown_bytes(
     if format == Format::Pdf {
         return formats::pdf::to_markdown(bytes);
     }
-    Ok(document_to_markdown(&to_document(bytes, format)?))
+    // In Word forms the last column can be an empty space for answers.
+    let keep_table_width = format == Format::Docx;
+    Ok(document_to_markdown(&to_document(bytes, format)?, keep_table_width))
 }
 
 /// Parse an in-memory document into the document model. Pass a [`Format`] to
