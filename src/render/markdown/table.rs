@@ -43,14 +43,15 @@ pub(crate) fn render_table(table: &Table, rc: &Ctx) -> Option<String> {
     {
         rendered.pop();
     }
-    let width = rendered
+    let content_width = rendered
         .iter()
         .map(|r| r.iter().rposition(|c| !c.text.is_empty() || c.covered_span).map_or(0, |i| i + 1))
         .max()
         .unwrap_or(0);
-    if width == 0 {
+    if content_width == 0 {
         return None;
     }
+    let width = if rc.keep_table_width { width } else { content_width };
     for row in &mut rendered {
         row.truncate(width);
     }

@@ -35,10 +35,11 @@ type NoteNumbers = HashMap<String, usize>;
 pub(crate) struct Ctx {
     nums: NoteNumbers,
     anchors: AnchorMap,
+    keep_table_width: bool,
 }
 
-pub fn document_to_markdown(doc: &Document) -> String {
-    let rc = Ctx { nums: number_notes(doc), anchors: resolve_anchors(doc) };
+pub fn document_to_markdown(doc: &Document, keep_table_width: bool) -> String {
+    let rc = Ctx { nums: number_notes(doc), anchors: resolve_anchors(doc), keep_table_width };
     let mut parts: Vec<String> = doc.blocks.iter().filter_map(|b| render_block(b, &rc)).collect();
     let mut rendered_defs: HashSet<usize> = HashSet::new();
     let mut ordered: Vec<(&Note, usize)> =

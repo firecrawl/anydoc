@@ -264,6 +264,20 @@ mod tests {
     }
 
     #[test]
+    fn form_keeps_empty_cells_after_the_labels() {
+        let document = format!(
+            r#"<w:document {W}><w:body><w:tbl>
+            <w:tblGrid><w:gridCol w:w="1200"/><w:gridCol w:w="2400"/></w:tblGrid>
+            <w:tr><w:tc><w:p><w:r><w:t>Name</w:t></w:r></w:p></w:tc><w:tc><w:p/></w:tc></w:tr>
+            <w:tr><w:tc><w:p><w:r><w:t>Date</w:t></w:r></w:p></w:tc><w:tc><w:p/></w:tc></w:tr>
+            </w:tbl></w:body></w:document>"#
+        );
+        let bytes = docx_parts(&[("word/document.xml", &document)]);
+        let md = crate::to_markdown_bytes(&bytes, crate::Format::Docx).unwrap();
+        assert_eq!(md, "| Name |  |\n| --- | --- |\n| Date |  |\n");
+    }
+
+    #[test]
     fn page_break_between_runs_keeps_the_word_boundary() {
         // A w:br is unrepresentable in Markdown whatever its type, but the
         // runs it separates must not merge into a word the document never

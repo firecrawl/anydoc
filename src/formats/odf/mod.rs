@@ -319,7 +319,7 @@ mod tests {
             </table:table></office:spreadsheet></office:body>
             </office:document-content>"#;
         let doc = parse(&odt_with_content(content)).unwrap();
-        let md = crate::render::markdown::document_to_markdown(&doc);
+        let md = crate::render::markdown::document_to_markdown(&doc, false);
         assert_eq!(md, "|  |  |  |\n| --- | --- | --- |\n| 14 | L/R [x] Roof | [ ] Wall |\n");
     }
 }

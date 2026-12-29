@@ -1,8 +1,11 @@
-use super::document_to_markdown;
 use crate::model::{
     AnchorId, Block, Cell, Document, GridBuilder, ImageSource, Inline, LinkTarget, List, ListItem,
     MarkerKind, Note, NoteKind, Style, Table, TableKind,
 };
+
+fn document_to_markdown(doc: &Document) -> String {
+    super::document_to_markdown(doc, false)
+}
 
 fn doc(blocks: Vec<Block>) -> String {
     document_to_markdown(&Document { blocks, notes: Vec::new(), assets: Vec::new() })
