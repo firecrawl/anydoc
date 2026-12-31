@@ -120,7 +120,7 @@ impl<'a> Package<'a> {
         let Some(bytes) = self.optional_part(name)? else {
             return Ok(None);
         };
-        match parse_xml(&bytes) {
+        match parse_xml_part(name, &bytes) {
             Ok(tree) => Ok(Some(tree)),
             Err(e) if e.is_fatal() => Err(e),
             Err(e) => {
@@ -134,8 +134,17 @@ impl<'a> Package<'a> {
     /// meaningful output.
     pub fn required_xml_part(&mut self, name: &str) -> Result<Element, ConvertError> {
         let bytes = self.required_part(name)?;
-        parse_xml(&bytes)
+        parse_xml_part(name, &bytes)
     }
+}
+
+fn parse_xml_part(name: &str, bytes: &[u8]) -> Result<Element, ConvertError> {
+    parse_xml(bytes).map_err(|err| match err {
+        ConvertError::ResourceLimit { limit, detail } => {
+            ConvertError::ResourceLimit { limit, detail: format!("{name}: {detail}") }
+        }
+        other => other,
+    })
 }
 
 /// A zip-open failure on OOXML input may actually be an OLE compound file:
@@ -197,6 +206,21 @@ mod tests {
             matches!(err, ConvertError::ResourceLimit { limit: "max_total_bytes", .. }),
             "expected max_total_bytes, got: {err}"
         );
+    }
+
+    #[test]
+    fn xml_limit_errors_identify_the_part() {
+        let name = "xl/worksheets/sheet2.xml";
+        let depth = limits::MAX_XML_DEPTH + 1;
+        let xml = "<a>".repeat(depth) + &"</a>".repeat(depth);
+        let data = one_part_zip(name, xml.as_bytes());
+        let mut pkg = Package::open(&data).unwrap();
+        for err in
+            [pkg.optional_xml_part(name).unwrap_err(), pkg.required_xml_part(name).unwrap_err()]
+        {
+            assert!(matches!(err, ConvertError::ResourceLimit { limit: "max_xml_depth", .. }));
+            assert!(err.to_string().contains(name), "{err}");
+        }
     }
 
     #[test]
