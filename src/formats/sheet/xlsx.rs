@@ -448,9 +448,14 @@ pub(super) fn build_table(
     };
     // Merge regions touching the populated extent widen it to their full
     // size; the rest are dropped, so a crafted merge list can neither force
-    // unbounded materialization nor saturate onto (0,0).
+    // unbounded materialization nor saturate onto (0,0). A merge that runs
+    // to the last row or column is "span this row/column", not real table
+    // extent, so it does not widen past the populated cells on that axis.
     sheet.merges.retain(|&(mr1, mc1, mr2, mc2)| mr1 <= r2 && mr2 >= r1 && mc1 <= c2 && mc2 >= c1);
+    let (last_row, last_col) = (r2, c2);
     for &(mr1, mc1, mr2, mc2) in &sheet.merges {
+        let mr2 = if mr2 >= MAX_ROWS - 1 { last_row } else { mr2 };
+        let mc2 = if mc2 >= MAX_COLS - 1 { last_col } else { mc2 };
         (r1, c1, r2, c2) = (r1.min(mr1), c1.min(mc1), r2.max(mr2), c2.max(mc2));
     }
 
@@ -913,6 +918,41 @@ mod tests {
         };
         assert_eq!((cell.col_span, cell.row_span), (10, 3));
         assert_eq!(covered_count(table), 29);
+    }
+
+    #[test]
+    fn full_row_merge_does_not_widen_past_populated_columns() {
+        // Issue #261: a section header merged to the sheet edge (A2:XFD2)
+        // must keep the header without widening the table to 16,384 columns.
+        let wb = one_sheet(
+            r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>a</t></is></c><c r="B1" t="inlineStr"><is><t>b</t></is></c><c r="C1" t="inlineStr"><is><t>c</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>Section</t></is></c></row><row r="3"><c r="A3" t="inlineStr"><is><t>d</t></is></c><c r="B3" t="inlineStr"><is><t>e</t></is></c><c r="C3" t="inlineStr"><is><t>f</t></is></c></row></sheetData><mergeCells count="1"><mergeCell ref="A2:XFD2"/></mergeCells>"#,
+        );
+        let doc = parse(&wb.build()).unwrap();
+        let table = first_table(&doc);
+        assert_eq!(table.grid[0].len(), 3, "full-row merge must not widen past the data");
+        assert_eq!(texts(table)[1][0], "Section");
+        let CellSlot::Origin(cell) = &table.grid[1][0] else {
+            panic!("expected the merge origin at (1,0)");
+        };
+        assert_eq!((cell.col_span, cell.row_span), (3, 1));
+    }
+
+    #[test]
+    fn full_column_merge_does_not_extend_past_populated_rows() {
+        // Issue #261: a merge down to the last row is "span this column",
+        // not a million-row table.
+        let wb = one_sheet(
+            r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Section</t></is></c><c r="B1" t="inlineStr"><is><t>b</t></is></c><c r="C1" t="inlineStr"><is><t>c</t></is></c><c r="D1" t="inlineStr"><is><t>d</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>e</t></is></c><c r="B2" t="inlineStr"><is><t>f</t></is></c><c r="C2" t="inlineStr"><is><t>g</t></is></c><c r="D2" t="inlineStr"><is><t>h</t></is></c></row></sheetData><mergeCells count="1"><mergeCell ref="A1:A1048576"/></mergeCells>"#,
+        );
+        let doc = parse(&wb.build()).unwrap();
+        let table = first_table(&doc);
+        assert_eq!(table.grid.len(), 2, "full-column merge must not extend past the data");
+        assert_eq!(table.grid[0].len(), 4);
+        assert_eq!(texts(table)[0][0], "Section");
+        let CellSlot::Origin(cell) = &table.grid[0][0] else {
+            panic!("expected the merge origin at (0,0)");
+        };
+        assert_eq!((cell.col_span, cell.row_span), (1, 2));
     }
 
     /// Minimal sheet with a used range at D11:E12 and the given merge.
